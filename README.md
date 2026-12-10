@@ -1058,3 +1058,79 @@ docker run --rm -v "$(pwd):/workspace" aquasec/trivy:0.69.3 config \
 
 - Trivy IaC scan passes with **0** `HIGH` / `CRITICAL` misconfigurations across root `terraform/`, `environments/{dev,staging,prod}`, `modules/database`, `modules/notifications`, and `modules/storage`.
 - `docker-build` in `.github/workflows/activity-6-tests.yml` now depends on `iac-scan`, runs on GitHub-hosted `ubuntu-24.04`, and pushes, signs (Cosign), and verifies multi-architecture images on **GHCR** and **Docker Hub** (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`).
+
+### 130. Deliberate Terraform Misconfiguration Test (`iac-scan` Blocking Verification)
+
+**Objective:** Intentionally introduce insecure Terraform settings (allowing public S3 bucket access and disabling SQS encryption) to verify that the **Trivy IaC** security gate blocks the CI pipeline before `docker-build`.
+
+#### 1. Temporary Misconfigurations Tested
+
+```hcl
+# In terraform/modules/storage/main.tf
+resource "aws_s3_bucket_public_access_block" "this" {
+  bucket = aws_s3_bucket.this.id
+
+  block_public_acls       = false
+  block_public_policy     = false
+  ignore_public_acls      = false
+  restrict_public_buckets = false
+}
+
+# In terraform/modules/notifications/main.tf
+resource "aws_sqs_queue" "this" {
+  name                       = var.queue_name
+  message_retention_seconds  = var.message_retention_seconds
+  visibility_timeout_seconds = var.visibility_timeout_seconds
+  sqs_managed_sse_enabled    = false
+  tags                       = var.tags
+}
+```
+
+#### 2. Pipeline Scanner Execution & Failure Screenshot
+
+```bash
+docker run --rm -v "$(pwd):/workspace" aquasec/trivy:0.69.3 config \
+  --skip-version-check --severity HIGH,CRITICAL --format table --exit-code 1 /workspace/terraform
+```
+
+![Trivy IaC pipeline scan blocking deliberate Terraform misconfigurations](images/66-trivy-iac-failure.png)
+
+**Result:**
+
+- **Trivy IaC** failed immediately (`exit code 1`) with **20** `HIGH` misconfigurations across the 4 stacks:
+  - `AWS-0096` (`HIGH`): Queue is not encrypted (`modules/notifications/main.tf`, `4` findings).
+  - `AWS-0086`, `AWS-0087`, `AWS-0091`, `AWS-0093` (`HIGH`): S3 Public Access Block disabled (`modules/storage/main.tf`, `16` findings).
+- In `.github/workflows/activity-6-tests.yml`, this causes the `iac-scan` job (`exit-code: '1'`) to fail and blocks the downstream `docker-build` stage.
+- After capturing the evidence, both modules were restored to `true` and re-verified (`0` misconfigurations, `exit code 0`).
+
+### 131. Testing OpenTofu and Comparing with Terraform
+
+**Objective:** Run **OpenTofu** (`tofu`) against the exact same modular HCL infrastructure and Floci S3 remote state to verify compatibility and compare both tools.
+
+#### 1. Executed Commands (`environments/dev`)
+
+```bash
+tofu version
+# OpenTofu v1.13.11 on linux_amd64
+
+TF_DATA_DIR=/tmp/tofu-dev-data tofu -chdir=terraform/environments/dev init
+TF_DATA_DIR=/tmp/tofu-dev-data tofu -chdir=terraform/environments/dev validate
+TF_DATA_DIR=/tmp/tofu-dev-data tofu -chdir=terraform/environments/dev plan
+```
+
+#### 2. Observed Result
+
+- `tofu init`: Successfully initialized the same S3 remote backend (`devsecops-terraform-state`, key `environments/dev/terraform.tfstate`), all 4 local modules (`portfolio_stack`, `storage`, `notifications`, `database`), and `hashicorp/aws v5.100.0` from `registry.opentofu.org`.
+- `tofu validate`: `Success! The configuration is valid.`
+- `tofu plan`: Refreshed all 6 live Floci resources (`aws_kms_key`, `aws_sqs_queue`, `aws_s3_bucket`, `aws_s3_bucket_public_access_block`, `aws_s3_bucket_server_side_encryption_configuration`, `aws_dynamodb_table`) from the Terraform-created remote state with `No changes. Your infrastructure matches the configuration.`
+
+#### 3. Terraform vs OpenTofu Comparison
+
+| Aspect | Terraform (`v1.17.3`) | OpenTofu (`v1.13.11`) |
+| :--- | :--- | :--- |
+| **License** | BSL 1.1 (Business Source License, source-available) | MPL 2.0 (true OSI open-source, Linux Foundation / CNCF) |
+| **Provider Registry** | `registry.terraform.io` | `registry.opentofu.org` (auto-rewrites `.terraform.lock.hcl` hashes on `tofu init`) |
+| **HCL & State Compatibility** | Native `.tf` & `.tfstate` | Drop-in compatible with existing `.tf` modules, S3 backend (`use_lockfile`), and `.tfstate` |
+| **Exclusive / Notable Features** | HCP Terraform native integration, HashiCorp-maintained ecosystem | Native client-side state & plan encryption, `early` variable evaluation in backends/modules |
+| **Community & Governance** | HashiCorp / IBM | Community-driven under the Linux Foundation |
+| **CI/CD & Floci Integration** | Identical CLI flags (`fmt`, `validate`, `plan`, `apply`, `destroy`) | Identical CLI workflow (`tofu fmt`, `validate`, `plan`, `apply`, `destroy`) against Floci |
