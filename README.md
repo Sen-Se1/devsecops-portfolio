@@ -394,13 +394,13 @@ The Node.js Lambda function was successfully deployed and invoked locally using 
 
 The invocation returned HTTP-style status code 200, confirming successful function execution.
 
-### 113. Stockage d'un secret de démonstration dans AWS Secrets Manager (LocalStack)
+### 113. Storing a Demo Secret in AWS Secrets Manager (LocalStack)
 
-**Objectif :** Créer, stocker et vérifier un secret dans AWS Secrets Manager en utilisant LocalStack comme environnement AWS local.
+**Objective:** Create, store, and verify a secret in AWS Secrets Manager using LocalStack as a local AWS environment.
 
-#### 1. Création du secret
+#### 1. Create the Secret
 
-Exécuter la commande suivante pour créer un secret de démonstration :
+Run the following command to create a demonstration secret:
 
 ```bash
 aws --profile floci \
@@ -411,16 +411,16 @@ aws --profile floci \
   --secret-string "DemoSecretValue-2026"
 ```
 
-**Résultat :**
+**Result:**
 
-- Secret Name : `devsecops/demo-secret`
-- Région : `us-east-1`
-- Version ID : `34e7cc5a-6532-47f2-ba6f-1091dac089ea`
-- Status : `AWSCURRENT`
+- Secret Name: `devsecops/demo-secret`
+- Region: `us-east-1`
+- Version ID: `34e7cc5a-6532-47f2-ba6f-1091dac089ea`
+- Status: `AWSCURRENT`
 
-#### 2. Vérification de la création
+#### 2. Verify Creation
 
-Lister les secrets disponibles dans Secrets Manager :
+List the available secrets in Secrets Manager:
 
 ```bash
 aws --profile floci \
@@ -428,11 +428,11 @@ aws --profile floci \
   secretsmanager list-secrets
 ```
 
-Le résultat confirme la présence du secret `devsecops/demo-secret`.
+The output confirms the presence of the `devsecops/demo-secret` secret.
 
-#### 3. Récupération de la valeur du secret
+#### 3. Retrieve the Secret Value
 
-Vérifier que le secret est correctement enregistré :
+Verify that the secret is stored properly:
 
 ```bash
 aws --profile floci \
@@ -441,7 +441,7 @@ aws --profile floci \
   --secret-id devsecops/demo-secret
 ```
 
-**Résultat :**
+**Result:**
 
 ```json
 {
@@ -453,37 +453,37 @@ aws --profile floci \
 }
 ```
 
-#### 4. Résultat obtenu
+#### 4. Outcome
 
-<ins>La création et la récupération du secret ont été réalisées avec succès.</ins>
+<ins>The secret was created and retrieved successfully.</ins>
 
-Cette manipulation permet de valider :
+This exercise validates:
 
-- La communication entre AWS CLI et LocalStack.
-- L'utilisation du service AWS Secrets Manager en local.
-- Le stockage sécurisé de valeurs sensibles.
-- La récupération des secrets via AWS CLI.
+- Communication between AWS CLI and LocalStack.
+- Local usage of the AWS Secrets Manager service.
+- Secure storage of sensitive values.
+- Secret retrieval via AWS CLI.
 
-**Statut :** Opération réussie (Success).
+**Status:** Operation succeeded (Success).
 
-**Environnement :** AWS CLI + LocalStack.
+**Environment:** AWS CLI + LocalStack.
 
-**Service utilisé :** AWS Secrets Manager.
+**Service used:** AWS Secrets Manager.
 
-> **Note de sécurité :** La valeur utilisée est uniquement destinée à la démonstration. Dans un environnement réel, il faut éviter de placer des secrets directement dans les commandes, l'historique du terminal ou les fichiers versionnés dans Git.
+> **Security note:** The value used above is strictly for demonstration purposes. In a real environment, avoid placing secrets directly in CLI commands, shell history, or files committed to Git.
 
-### 114. Communication entre l'API Express et Floci (S3 & SQS)
+### 114. Express API Integration with Floci (S3 & SQS)
 
-**Objectif :** Connecter l'endpoint `POST /api/contact` de l'API Express aux services locaux **Floci** afin de stocker les pièces jointes dans **Amazon S3** et d'envoyer une notification asynchrone dans **Amazon SQS**, tout en conservant la persistance des messages dans **PostgreSQL**.
+**Objective:** Connect the Express API `POST /api/contact` endpoint to local **Floci** services to store attachments in **Amazon S3** and publish an asynchronous notification to **Amazon SQS**, while preserving message persistence in **PostgreSQL**.
 
-#### 1. Schéma d'architecture
+#### 1. Architecture Diagram
 
 ```mermaid
 flowchart LR
-    Client["Client / Frontend (JSON ou multipart/form-data)"]
+    Client["Client / Frontend (JSON or multipart/form-data)"]
     RateLimit["contactRateLimiter (express-rate-limit)"]
-    Multer["uploadAttachment (multer <= 5 Mo)"]
-    Controller["contactController (Validation Zod)"]
+    Multer["uploadAttachment (multer <= 5 MB)"]
+    Controller["contactController (Zod validation)"]
     PG[("PostgreSQL (contact_messages)")]
     S3[("Floci S3 (devsecops-portfolio-bucket)")]
     SQS[["Floci SQS (contact-notifications)"]]
@@ -491,23 +491,23 @@ flowchart LR
     Client -->|"POST /api/contact"| RateLimit
     RateLimit --> Multer
     Multer --> Controller
-    Controller -->|"1. Sauvegarde Prisma"| PG
-    Controller -->|"2. Upload pièce jointe (si présente)"| S3
-    Controller -->|"3. Envoi notification JSON"| SQS
+    Controller -->|"1. Save via Prisma"| PG
+    Controller -->|"2. Upload attachment (if present)"| S3
+    Controller -->|"3. Send JSON notification"| SQS
 ```
 
-#### 2. Implémentation dans l'API Express
+#### 2. Express API Implementation
 
-- **Configuration Floci (`api/src/config/floci.js`)** : centralise `FLOCI_ENDPOINT` (`http://localhost:4566`), `AWS_REGION` (`us-east-1`), `FLOCI_S3_BUCKET` (`devsecops-portfolio-bucket`) et `FLOCI_SQS_QUEUE_NAME` (`contact-notifications`).
-- **Middleware d'upload (`api/src/middleware/uploadAttachment.js`)** : accepte les requêtes `application/json` classiques ainsi que `multipart/form-data` avec un fichier optionnel `attachment` (taille max 5 Mo, types MIME autorisés : PDF, TXT, CSV, JSON, JPEG, PNG, WEBP).
-- **Service Floci (`api/src/services/flociService.js`)** :
-  - **S3 (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`)** : vérifie/crée le bucket si absent, nettoie le nom du fichier, dépose l'objet sous `contacts/<id>/<timestamp>-<filename>` et génère une URL pré-signée.
-  - **SQS (`@aws-sdk/client-sqs`)** : publie l'événement `CONTACT_MESSAGE_CREATED` (avec les métadonnées de la pièce jointe le cas échéant) dans la file `contact-notifications`.
-- **Contrôleur & Route (`api/src/controllers/contactController.js`, `api/src/routes/contactRoutes.js`)** : enchaîne validation Zod, insertion Prisma dans PostgreSQL puis publication vers Floci S3/SQS.
+- **Floci configuration (`api/src/config/floci.js`)**: centralizes `FLOCI_ENDPOINT` (`http://localhost:4566`), `AWS_REGION` (`us-east-1`), `FLOCI_S3_BUCKET` (`devsecops-portfolio-bucket`), and `FLOCI_SQS_QUEUE_NAME` (`contact-notifications`).
+- **Upload middleware (`api/src/middleware/uploadAttachment.js`)**: supports standard `application/json` requests as well as `multipart/form-data` with an optional `attachment` file (5 MB max size, allowed MIME types: PDF, TXT, CSV, JSON, JPEG, PNG, WEBP).
+- **Floci service (`api/src/services/flociService.js`)**:
+  - **S3 (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`)**: checks/creates the bucket if missing, sanitizes the filename, stores the object under `contacts/<id>/<timestamp>-<filename>`, and generates a presigned URL.
+  - **SQS (`@aws-sdk/client-sqs`)**: publishes the `CONTACT_MESSAGE_CREATED` event (including attachment metadata when present) to the `contact-notifications` queue.
+- **Controller & Route (`api/src/controllers/contactController.js`, `api/src/routes/contactRoutes.js`)**: runs Zod validation, Prisma insertion into PostgreSQL, and publishing to Floci S3/SQS.
 
-#### 3. Test de communication en local
+#### 3. Local Communication Test
 
-Envoyer un message de contact avec une pièce jointe :
+Send a contact message with an attachment:
 
 ```bash
 curl -sS -X POST http://localhost:4000/api/contact \
@@ -517,7 +517,7 @@ curl -sS -X POST http://localhost:4000/api/contact \
   -F "attachment=@/tmp/demo-attachment.txt;type=text/plain"
 ```
 
-Vérifier la pièce jointe dans Floci S3 et la notification dans Floci SQS :
+Verify the attachment in Floci S3 and the notification in Floci SQS:
 
 ```bash
 aws --profile floci --endpoint-url http://localhost:4566 \
@@ -529,89 +529,89 @@ aws --profile floci --endpoint-url http://localhost:4566 \
   --message-attribute-names All
 ```
 
-#### 4. Capture du résultat
+#### 4. Result Screenshot
 
-![Résultat de la communication Express API avec Floci S3 et SQS](images/59-express-floci-result.png)
+![Express API communication result with Floci S3 and SQS](images/59-express-floci-result.png)
 
-**Résultat :**
+**Result:**
 
-- Le message a été enregistré dans PostgreSQL (`id: "2"`).
-- La pièce jointe `demo-attachment.txt` (53 octets) a été stockée dans Floci S3 (`contacts/2/1796932058600-demo-attachment.txt`) avec génération d'une `presignedUrl`.
-- La notification `CONTACT_MESSAGE_CREATED` (`MessageId: 30b7046d-b558-4dcc-8ae5-7958b0349e5b`) a été reçue dans la file SQS `contact-notifications`.
+- The message was saved in PostgreSQL (`id: "2"`).
+- The attachment `demo-attachment.txt` (53 bytes) was stored in Floci S3 (`contacts/2/1796932058600-demo-attachment.txt`) with a generated `presignedUrl`.
+- The `CONTACT_MESSAGE_CREATED` notification (`MessageId: 30b7046d-b558-4dcc-8ae5-7958b0349e5b`) was received in the `contact-notifications` SQS queue.
 
-### 115. Intégration de Floci dans Docker Compose
+### 115. Integrating Floci into Docker Compose
 
-**Objectif :** Ajouter le service **Floci** directement dans `docker-compose.yml` afin de lancer l'ensemble de la stack (`postgres`, `floci`, `api`, `frontend`) sur le réseau `portfolio-net`.
+**Objective:** Add the **Floci** service directly into `docker-compose.yml` so the entire stack (`postgres`, `floci`, `api`, `frontend`) runs on the `portfolio-net` network.
 
-#### 1. Configuration ajoutée dans `docker-compose.yml`
+#### 1. Configuration Added to `docker-compose.yml`
 
-- **Service `floci`** (`floci/floci:latest`, conteneur `portfolio-floci`) :
-  - Expose le port `4566:4566`.
-  - Monte le volume persistant `floci_data:/app/data` (`FLOCI_STORAGE_PERSISTENT_PATH=/app/data`) et `/var/run/docker.sock:/var/run/docker.sock` pour le support Lambda.
-  - Utilise le healthcheck intégré `/usr/local/bin/healthcheck.sh`.
-- **Service `api`** :
-  - Pointe désormais vers `FLOCI_ENDPOINT=http://floci:4566` via le DNS interne Docker Compose.
-  - Dépend de `postgres` et `floci` avec `condition: service_healthy`.
+- **`floci` service** (`floci/floci:latest`, container `portfolio-floci`):
+  - Exposes port `4566:4566`.
+  - Mounts the persistent volume `floci_data:/app/data` (`FLOCI_STORAGE_PERSISTENT_PATH=/app/data`) and `/var/run/docker.sock:/var/run/docker.sock` for Lambda support.
+  - Uses the built-in healthcheck `/usr/local/bin/healthcheck.sh`.
+- **`api` service**:
+  - Points to `FLOCI_ENDPOINT=http://floci:4566` via Docker Compose internal DNS.
+  - Depends on `postgres` and `floci` with `condition: service_healthy`.
 
-#### 2. Validation de la configuration
+#### 2. Configuration Validation
 
 ```bash
 docker compose config -q && docker compose config --services
 ```
 
-Services déclarés : `floci`, `postgres`, `api`, `frontend`.
+Declared services: `floci`, `postgres`, `api`, `frontend`.
 
-Pour démarrer toute la stack avec Docker Compose :
+To start the full stack with Docker Compose:
 
 ```bash
 docker compose up -d --build
 ```
 
-### 116. Tests d'intégration avec Floci dans GitHub Actions
+### 116. Integration Tests with Floci in GitHub Actions
 
-**Objectif :** Exécuter les tests d'intégration Express (`PostgreSQL` + `Floci S3/SQS`) directement dans GitHub Actions à l'aide d'un `service container`, sans aucun compte AWS réel.
+**Objective:** Run Express integration tests (`PostgreSQL` + `Floci S3/SQS`) directly in GitHub Actions using a `service container`, without requiring a real AWS account.
 
-#### 1. Configuration des workflows GitHub Actions
+#### 1. GitHub Actions Workflow Configuration
 
-- **Workflow dédié [floci-integration-tests.yml](.github/workflows/floci-integration-tests.yml)** (et job `api-tests` dans [activity-6-tests.yml](.github/workflows/activity-6-tests.yml)) :
-  - Déclare le service container `floci` (`floci/floci:latest`) sur le port `4566:4566` avec le healthcheck `/usr/local/bin/healthcheck.sh`, en parallèle du service `postgres`.
-  - Configure les variables d'environnement de test sans identifiants AWS réels (`FLOCI_ENABLED=true`, `FLOCI_STRICT=true`, `FLOCI_ENDPOINT=http://localhost:4566`, `AWS_EC2_METADATA_DISABLED=true`).
-  - Vérifie l'état prêt de Floci (`curl -fsS http://localhost:4566/_floci/init`) puis exécute `npm test`.
+- **Dedicated workflow [floci-integration-tests.yml](.github/workflows/floci-integration-tests.yml)** (and `api-tests` job in [activity-6-tests.yml](.github/workflows/activity-6-tests.yml)):
+  - Declares the `floci` service container (`floci/floci:latest`) on port `4566:4566` with the `/usr/local/bin/healthcheck.sh` healthcheck alongside the `postgres` service.
+  - Configures test environment variables without real AWS credentials (`FLOCI_ENABLED=true`, `FLOCI_STRICT=true`, `FLOCI_ENDPOINT=http://localhost:4566`, `AWS_EC2_METADATA_DISABLED=true`).
+  - Verifies Floci readiness (`curl -fsS http://localhost:4566/_floci/init`) and runs `npm test`.
 
-#### 2. Tests d'intégration exécutés (`api/tests/floci.integration.test.js`)
+#### 2. Executed Integration Tests (`api/tests/floci.integration.test.js`)
 
-- `POST /api/contact` en `multipart/form-data` avec pièce jointe : vérifie la persistance PostgreSQL, le stockage effectif de l'objet dans Floci S3 (`GetObjectCommand`) et la réception de l'événement `CONTACT_MESSAGE_CREATED` dans Floci SQS (`ReceiveMessageCommand`).
-- `POST /api/contact` en JSON : vérifie l'envoi de la notification SQS avec `hasAttachment: false`.
+- `POST /api/contact` (`multipart/form-data` with attachment): verifies PostgreSQL persistence, actual object storage in Floci S3 (`GetObjectCommand`), and delivery of the `CONTACT_MESSAGE_CREATED` event in Floci SQS (`ReceiveMessageCommand`).
+- `POST /api/contact` (JSON): verifies SQS notification delivery with `hasAttachment: false`.
 
-**Résultat local équivalent (`npm run test:integration`) :** `5 passed, 5 total` (`17 passed, 17 total`).
+**Equivalent local result (`npm run test:integration`):** `5 passed, 5 total` (`17 passed, 17 total`).
 
-### 117. Comparaison : Floci vs LocalStack vs Cloud AWS réel
+### 117. Comparison: Floci vs LocalStack vs Real AWS Cloud
 
-**Objectif :** Synthétiser les différences principales entre **Floci**, **LocalStack** et le **Cloud AWS réel** afin de justifier le choix de l'outil selon le contexte (développement local, CI/CD ou production).
+**Objective:** Summarize the main differences between **Floci**, **LocalStack**, and the **real AWS Cloud** to justify choosing the right tool for each context (local development, CI/CD, or production).
 
-#### 1. Tableau comparatif
+#### 1. Comparison Table
 
-| Critère | Floci | LocalStack | Cloud AWS réel |
+| Criterion | Floci | LocalStack | Real AWS Cloud |
 |---|---|---|---|
-| **Licence & accès** | Open source (**MIT**), aucun compte ni token requis | Image unifiée avec compte et `LOCALSTACK_AUTH_TOKEN` requis ; gratuit uniquement en non-commercial, plans commerciaux payants | Service propriétaire managé ; compte AWS et identifiants IAM obligatoires |
-| **Services** | ~35–45+ services AWS courants (S3, SQS, SNS, DynamoDB, Lambda, IAM, Secrets Manager, RDS…) | Large couverture (services de base en Free Tier ; services avancés et Cloud Pods dans les plans payants) | Catalogue complet AWS (200+ services managés et fonctionnalités complètes) |
-| **Fidélité** | Bonne fidélité fonctionnelle (handlers rapides + conteneurs Docker pour Lambda/RDS), comportements IAM/limites simplifiés | Très bonne fidélité d'émulation (notamment IAM et intégrations avancées dans les éditions payantes) | **100 % réelle** (réseau, IAM strict, latence, quotas, VPC et SLA authentiques) |
-| **Coût** | **Gratuit** (0 USD), sans restriction commerciale | Gratuit en usage non-commercial ; payant en entreprise (à partir d'env. 39 USD/utilisateur/mois) | Facturation à l'usage (*pay-as-you-go*) au-delà du Free Tier |
-| **Usage en CI** | Idéal : `service container` léger, démarrage rapide, zéro secret/token ni compte cloud | Adapté à la CI, mais impose la gestion d'un token (`LOCALSTACK_AUTH_TOKEN`) et d'une licence en contexte professionnel | Coûteux et plus lent (authentification OIDC/IAM, délais de provisionnement, nettoyage requis) ; réservé au staging/E2E réel |
+| **License & access** | Open source (**MIT**), no account or token required | Unified image requiring an account and `LOCALSTACK_AUTH_TOKEN`; free only for non-commercial use, paid commercial plans | Proprietary managed service; AWS account and IAM credentials required |
+| **Services** | ~35–45+ core AWS services (S3, SQS, SNS, DynamoDB, Lambda, IAM, Secrets Manager, RDS, etc.) | Broad coverage (core services in Free Tier; advanced services and Cloud Pods in paid plans) | Full AWS catalog (200+ managed services and complete feature sets) |
+| **Fidelity** | Good functional fidelity (fast in-process handlers + Docker containers for Lambda/RDS), simplified IAM/limits | Very high emulation fidelity (especially IAM and advanced integrations in paid editions) | **100% real** (networking, strict IAM, latency, quotas, VPC, and authentic SLAs) |
+| **Cost** | **Free** (0 USD), no commercial restrictions | Free for non-commercial use; paid in enterprise environments (starting around 39 USD/user/month) | Pay-as-you-go billing beyond the Free Tier |
+| **CI usage** | Ideal: lightweight `service container`, fast startup, zero secrets/tokens or cloud account needed | Suitable for CI, but requires managing a `LOCALSTACK_AUTH_TOKEN` and a commercial license in professional use | Costly and slower (OIDC/IAM auth, provisioning times, cleanup required); best reserved for staging/real E2E |
 
-#### 2. Synthèse
+#### 2. Summary
 
-- **Floci** est idéal pour le **développement local et les pipelines CI/CD** (tests d'intégration S3, SQS, DynamoDB, Lambda) grâce à sa licence MIT sans token ni coût.
-- **LocalStack** convient aux équipes déjà outillées avec une **licence commerciale** ayant besoin d'émuler des services AWS spécialisés ou de partager des états (*Cloud Pods*).
-- **Le Cloud AWS réel** reste indispensable pour la **pré-production, la validation IAM/réseau réelle, les tests de charge et la production**.
+- **Floci** is ideal for **local development and CI/CD pipelines** (integration tests for S3, SQS, DynamoDB, Lambda) thanks to its MIT license with no tokens or cost.
+- **LocalStack** fits teams already using a **commercial license** that need specialized AWS service emulation or shared state (*Cloud Pods*).
+- **Real AWS Cloud** remains essential for **staging, real IAM/network validation, load testing, and production**.
 
-## XXIII. Introduction à Terraform
+## XXIII. Introduction to Terraform
 
-### 118. Installation et vérification de Terraform
+### 118. Installing and Verifying Terraform
 
-**Objectif :** Installer le binaire officiel **Terraform** (`linux_amd64`) avec vérification d'intégrité SHA-256 et contrôler la version installée.
+**Objective:** Install the official **Terraform** binary (`linux_amd64`) with SHA-256 checksum verification and confirm the installed version.
 
-#### 1. Installation du binaire officiel
+#### 1. Official Binary Installation
 
 ```bash
 curl -fsSL -o /tmp/terraform_1.17.3_linux_amd64.zip \
@@ -624,14 +624,14 @@ unzip -o -j /tmp/terraform_1.17.3_linux_amd64.zip terraform -d ~/.local/bin
 chmod +x ~/.local/bin/terraform
 ```
 
-#### 2. Vérification de l'installation
+#### 2. Installation Verification
 
 ```bash
 which terraform
 terraform version
 ```
 
-Résultat :
+Result:
 
 ```text
 /home/sense1/.local/bin/terraform
@@ -639,26 +639,26 @@ Terraform v1.17.3
 on linux_amd64
 ```
 
-#### 3. Capture d'écran
+#### 3. Screenshot
 
-![Vérification de l'installation de Terraform](images/60-terraform-version.png)
+![Terraform installation verification](images/60-terraform-version.png)
 
-### 119. Premier projet Terraform configuré pour Floci
+### 119. First Terraform Project Configured for Floci
 
-**Objectif :** Créer un projet Terraform dans le dossier `terraform/` avec `providers.tf`, `main.tf`, `variables.tf` et `outputs.tf`, et configurer le provider `hashicorp/aws` pour cibler les endpoints locaux de **Floci** (`http://localhost:4566`).
+**Objective:** Create a Terraform project in the `terraform/` directory containing `providers.tf`, `main.tf`, `variables.tf`, and `outputs.tf`, and configure the `hashicorp/aws` provider to target local **Floci** endpoints (`http://localhost:4566`).
 
-#### 1. Structure et configuration du projet
+#### 1. Project Structure and Configuration
 
-- [`terraform/providers.tf`](terraform/providers.tf) : configure `hashicorp/aws` (`~> 5.0`) avec `s3_use_path_style = true`, `skip_credentials_validation = true`, `skip_metadata_api_check = true`, `skip_requesting_account_id = true` et le bloc `endpoints` pointant vers `var.floci_endpoint` (`s3`, `sqs`, `sns`, `dynamodb`, `iam`, `lambda`, `secretsmanager`, `sts`, `logs`, `cloudwatch`).
-- [`terraform/variables.tf`](terraform/variables.tf) : définit `aws_region`, `floci_endpoint`, `aws_access_key`, `aws_secret_key`, `project_name`, `environment`, `s3_bucket_name`, `sqs_queue_name` et `dynamodb_table_name`.
-- [`terraform/main.tf`](terraform/main.tf) : déclare un bucket S3 (`aws_s3_bucket.attachments`), une file SQS (`aws_sqs_queue.notifications`) et une table DynamoDB (`aws_dynamodb_table.contacts`).
-- [`terraform/outputs.tf`](terraform/outputs.tf) : expose `floci_endpoint`, `s3_bucket_name`, `s3_bucket_arn`, `sqs_queue_url`, `sqs_queue_arn`, `dynamodb_table_name` et `dynamodb_table_arn`.
+- [`terraform/providers.tf`](terraform/providers.tf): configures `hashicorp/aws` (`~> 5.0`) with `s3_use_path_style = true`, `skip_credentials_validation = true`, `skip_metadata_api_check = true`, `skip_requesting_account_id = true`, and the `endpoints` block pointing to `var.floci_endpoint` (`s3`, `sqs`, `sns`, `dynamodb`, `iam`, `lambda`, `secretsmanager`, `sts`, `logs`, `cloudwatch`).
+- [`terraform/variables.tf`](terraform/variables.tf): defines `aws_region`, `floci_endpoint`, `aws_access_key`, `aws_secret_key`, `project_name`, `environment`, `s3_bucket_name`, `sqs_queue_name`, and `dynamodb_table_name`.
+- [`terraform/main.tf`](terraform/main.tf): declares an S3 bucket (`aws_s3_bucket.attachments`), an SQS queue (`aws_sqs_queue.notifications`), and a DynamoDB table (`aws_dynamodb_table.contacts`).
+- [`terraform/outputs.tf`](terraform/outputs.tf): exposes `floci_endpoint`, `s3_bucket_name`, `s3_bucket_arn`, `sqs_queue_url`, `sqs_queue_arn`, `dynamodb_table_name`, and `dynamodb_table_arn`.
 
-### 120. Initialisation, formatage, validation et planification Terraform
+### 120. Terraform Initialization, Formatting, Validation, and Planning
 
-**Objectif :** Initialiser le projet Terraform, formater les fichiers HCL, valider la syntaxe et prévisualiser le plan d'exécution contre Floci.
+**Objective:** Initialize the Terraform project, format HCL files, validate syntax, and preview the execution plan against Floci.
 
-#### 1. Commandes exécutées
+#### 1. Executed Commands
 
 ```bash
 cd terraform
@@ -668,22 +668,22 @@ terraform validate
 terraform plan
 ```
 
-#### 2. Capture du résultat
+#### 2. Result Screenshot
 
-![Exécution de terraform init, fmt, validate et plan](images/61-terraform-plan.png)
+![Running terraform init, fmt, validate, and plan](images/61-terraform-plan.png)
 
-**Résultat :**
+**Result:**
 
-- `terraform init` : provider `hashicorp/aws v5.100.0` initialisé.
-- `terraform fmt` : formatage des fichiers `.tf` vérifié.
-- `terraform validate` : `Success! The configuration is valid.`
-- `terraform plan` : `Plan: 3 to add, 0 to change, 0 to destroy.` (`aws_s3_bucket.attachments`, `aws_sqs_queue.notifications`, `aws_dynamodb_table.contacts`).
+- `terraform init`: `hashicorp/aws v5.100.0` provider initialized.
+- `terraform fmt`: `.tf` file formatting verified.
+- `terraform validate`: `Success! The configuration is valid.`
+- `terraform plan`: `Plan: 3 to add, 0 to change, 0 to destroy.` (`aws_s3_bucket.attachments`, `aws_sqs_queue.notifications`, `aws_dynamodb_table.contacts`).
 
-### 121. Création automatique de ressources dans Floci avec Terraform (S3, SQS, DynamoDB)
+### 121. Automatically Creating Resources in Floci with Terraform (S3, SQS, DynamoDB)
 
-**Objectif :** Provisionner automatiquement un bucket **S3**, une file **SQS** et une table **DynamoDB** dans **Floci** à l'aide de `terraform apply`, puis vérifier leur création via AWS CLI.
+**Objective:** Automatically provision an **S3** bucket, an **SQS** queue, and a **DynamoDB** table in **Floci** using `terraform apply`, then verify their creation via AWS CLI.
 
-#### 1. Fichier Terraform (`terraform/main.tf`)
+#### 1. Terraform File (`terraform/main.tf`)
 
 ```hcl
 locals {
@@ -719,7 +719,7 @@ resource "aws_dynamodb_table" "contacts" {
 }
 ```
 
-#### 2. Application et vérification des ressources
+#### 2. Applying and Verifying Resources
 
 ```bash
 cd terraform
@@ -730,13 +730,62 @@ aws --profile floci --endpoint-url http://localhost:4566 sqs list-queues
 aws --profile floci --endpoint-url http://localhost:4566 dynamodb list-tables
 ```
 
-#### 3. Capture du résultat (`terraform apply`)
+#### 3. Result Screenshot (`terraform apply`)
 
-![Résultat de terraform apply et vérification S3, SQS, DynamoDB dans Floci](images/62-terraform-apply.png)
+![terraform apply result and S3, SQS, DynamoDB verification in Floci](images/62-terraform-apply.png)
 
-**Résultat :**
+**Result:**
 
 - `Apply complete! Resources: 3 added, 0 changed, 0 destroyed.`
-- **S3** : `devsecops-portfolio-tf-bucket` (`arn:aws:s3:::devsecops-portfolio-tf-bucket`)
-- **SQS** : `http://localhost:4566/000000000000/contact-notifications-tf` (`arn:aws:sqs:us-east-1:000000000000:contact-notifications-tf`)
-- **DynamoDB** : `devsecops-contacts-tf` (`arn:aws:dynamodb:us-east-1:000000000000:table/devsecops-contacts-tf`)
+- **S3**: `devsecops-portfolio-tf-bucket` (`arn:aws:s3:::devsecops-portfolio-tf-bucket`)
+- **SQS**: `http://localhost:4566/000000000000/contact-notifications-tf` (`arn:aws:sqs:us-east-1:000000000000:contact-notifications-tf`)
+- **DynamoDB**: `devsecops-contacts-tf` (`arn:aws:dynamodb:us-east-1:000000000000:table/devsecops-contacts-tf`)
+
+### 122. Verifying Created Resources via AWS CLI
+
+**Objective:** Confirm using AWS CLI that the **S3** bucket, **SQS** queue, and **DynamoDB** table created by Terraform exist in **Floci**.
+
+#### 1. Executed Commands
+
+```bash
+aws --profile floci --endpoint-url http://localhost:4566 s3 ls
+aws --profile floci --endpoint-url http://localhost:4566 sqs list-queues
+aws --profile floci --endpoint-url http://localhost:4566 dynamodb list-tables
+aws --profile floci --endpoint-url http://localhost:4566 dynamodb describe-table \
+  --table-name devsecops-contacts-tf \
+  --query 'Table.{TableName:TableName,TableStatus:TableStatus,KeySchema:KeySchema}'
+```
+
+#### 2. Result Screenshot
+
+![AWS CLI verification of Terraform resources in Floci](images/63-aws-cli-verify.png)
+
+**Result:**
+
+- **S3**: `devsecops-portfolio-tf-bucket` listed in `s3 ls`.
+- **SQS**: `http://localhost:4566/000000000000/contact-notifications-tf` listed in `sqs list-queues`.
+- **DynamoDB**: `devsecops-contacts-tf` table in `ACTIVE` status with `id` (`HASH`) key schema.
+
+### 123. Destroying Resources with `terraform destroy`
+
+**Objective:** Cleanly remove all Terraform-managed resources in **Floci** and verify their deletion.
+
+#### 1. Executed Commands
+
+```bash
+cd terraform
+terraform destroy -auto-approve
+
+aws --profile floci --endpoint-url http://localhost:4566 s3 ls
+aws --profile floci --endpoint-url http://localhost:4566 sqs list-queues
+aws --profile floci --endpoint-url http://localhost:4566 dynamodb list-tables
+```
+
+#### 2. Result Screenshot
+
+![terraform destroy result and post-deletion verification](images/64-terraform-destroy.png)
+
+**Result:**
+
+- `Destroy complete! Resources: 3 destroyed.` (`aws_s3_bucket.attachments`, `aws_dynamodb_table.contacts`, `aws_sqs_queue.notifications`).
+- AWS CLI verification confirms that `devsecops-portfolio-tf-bucket`, `contact-notifications-tf`, and `devsecops-contacts-tf` are no longer present in Floci.
