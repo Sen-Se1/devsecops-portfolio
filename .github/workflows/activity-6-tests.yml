@@ -114,6 +114,9 @@ jobs:
 
       - name: Run API tests
         run: npm test
+      
+      - name: Run API tests:integration
+        run: npm run test:integration
 
   secret-scanning:
     name: "Secret Scanning"
