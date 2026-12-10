@@ -1,9 +1,10 @@
 const contactSchema = require("../schemas/contactSchema");
 const ApiError = require("../utils/ApiError");
 const prisma = require("../db");
+const flociService = require("../services/flociService");
 
 async function submitContact(req, res, next) {
-  const result = contactSchema.safeParse(req.body);
+  const result = contactSchema.safeParse(req.body || {});
 
   if (!result.success) {
     const details = result.error.issues.map(({ path, message }) => ({
@@ -16,8 +17,9 @@ async function submitContact(req, res, next) {
 
   const { name, email, message } = result.data;
 
+  let savedMessage;
   try {
-    const savedMessage = await prisma.contactMessage.create({
+    savedMessage = await prisma.contactMessage.create({
       data: {
         name,
         email,
@@ -30,19 +32,35 @@ async function submitContact(req, res, next) {
         createdAt: true,
       },
     });
-
-    return res.status(201).json({
-      success: true,
-      message: "Contact message received successfully.",
-      data: {
-        ...savedMessage,
-        id: savedMessage.id.toString(),
-      },
-    });
   } catch (err) {
     console.error("Failed to save contact message:", err);
     return next(new ApiError(500, "Unable to save contact message"));
   }
+
+  let flociResult;
+  try {
+    flociResult = await flociService.publishContactToFloci({
+      contact: {
+        ...savedMessage,
+        id: savedMessage.id.toString(),
+        message,
+      },
+      file: req.file,
+    });
+  } catch (err) {
+    console.error("Failed to publish contact event to Floci:", err);
+    return next(new ApiError(502, "Unable to publish contact event to Floci"));
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: "Contact message received successfully.",
+    data: {
+      ...savedMessage,
+      id: savedMessage.id.toString(),
+      floci: flociResult,
+    },
+  });
 }
 
 module.exports = { submitContact };

@@ -1,3 +1,5 @@
+require("dotenv").config({ quiet: true });
+
 const app = require("./app");
 
 const PORT = Number(process.env.API_PORT || 4000);

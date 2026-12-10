@@ -23,6 +23,26 @@ services:
     networks:
       - portfolio-net
 
+  floci:
+    image: floci/floci:latest
+    container_name: portfolio-floci
+    restart: unless-stopped
+    ports:
+      - "4566:4566"
+    environment:
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+    volumes:
+      - floci_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+    networks:
+      - portfolio-net
+
   api:
     build:
       context: ./api
@@ -36,8 +56,15 @@ services:
       API_PORT: 4000
       DATABASE_URL: postgresql://${POSTGRES_USER:-portfolio_user}:${POSTGRES_PASSWORD:-portfolio_pass}@postgres:5432/${POSTGRES_DB:-portfolio}?schema=public
       CORS_ORIGIN: ${CORS_ORIGIN:-http://frontend:3000}
+      FLOCI_ENABLED: ${FLOCI_ENABLED:-true}
+      FLOCI_ENDPOINT: ${FLOCI_ENDPOINT:-http://floci:4566}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      FLOCI_S3_BUCKET: ${FLOCI_S3_BUCKET:-devsecops-portfolio-bucket}
+      FLOCI_SQS_QUEUE_NAME: ${FLOCI_SQS_QUEUE_NAME:-contact-notifications}
     depends_on:
       postgres:
+        condition: service_healthy
+      floci:
         condition: service_healthy
     networks:
       - portfolio-net
@@ -72,6 +99,7 @@ services:
 
 volumes:
   postgres_data:
+  floci_data:
 
 networks:
   portfolio-net:

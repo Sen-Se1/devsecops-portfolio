@@ -1,15 +1,15 @@
-name: Activity 5 - Sequential CI Security Pipeline
+name: Activity 6 - Sequential CI Security Pipeline
 
 on:
   push:
     branches:
       - main
-      - Activite-5
+      - Activite-6
 
   pull_request:
     branches:
       - main
-      - Activite-5
+      - Activite-6
 
   release:
     types: [published]
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: activity-5-${{ github.workflow }}-${{ github.ref }}
+  group: activity-6-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -65,6 +65,17 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
+      floci:
+        image: floci/floci:latest
+        ports:
+          - 4566:4566
+        options: >-
+          --health-cmd "/usr/local/bin/healthcheck.sh"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-start-period 10s
+          --health-retries 5
+
     defaults:
       run:
         working-directory: api
@@ -73,6 +84,13 @@ jobs:
       NODE_ENV: test
       DATABASE_URL: postgresql://portfolio_user:portfolio_pass@localhost:5432/portfolio_test?schema=public
       CORS_ORIGIN: http://localhost:3000
+      FLOCI_ENABLED: "true"
+      FLOCI_STRICT: "true"
+      FLOCI_ENDPOINT: http://localhost:4566
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      FLOCI_S3_BUCKET: devsecops-portfolio-bucket
+      FLOCI_SQS_QUEUE_NAME: contact-notifications
 
     steps:
       - name: Checkout repository

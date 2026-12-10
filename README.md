@@ -471,3 +471,116 @@ Cette manipulation permet de valider :
 **Service utilisé :** AWS Secrets Manager.
 
 > **Note de sécurité :** La valeur utilisée est uniquement destinée à la démonstration. Dans un environnement réel, il faut éviter de placer des secrets directement dans les commandes, l'historique du terminal ou les fichiers versionnés dans Git.
+
+### 114. Communication entre l'API Express et Floci (S3 & SQS)
+
+**Objectif :** Connecter l'endpoint `POST /api/contact` de l'API Express aux services locaux **Floci** afin de stocker les pièces jointes dans **Amazon S3** et d'envoyer une notification asynchrone dans **Amazon SQS**, tout en conservant la persistance des messages dans **PostgreSQL**.
+
+#### 1. Schéma d'architecture
+
+```mermaid
+flowchart LR
+    Client["Client / Frontend (JSON ou multipart/form-data)"]
+    RateLimit["contactRateLimiter (express-rate-limit)"]
+    Multer["uploadAttachment (multer <= 5 Mo)"]
+    Controller["contactController (Validation Zod)"]
+    PG[("PostgreSQL (contact_messages)")]
+    S3[("Floci S3 (devsecops-portfolio-bucket)")]
+    SQS[["Floci SQS (contact-notifications)"]]
+
+    Client -->|"POST /api/contact"| RateLimit
+    RateLimit --> Multer
+    Multer --> Controller
+    Controller -->|"1. Sauvegarde Prisma"| PG
+    Controller -->|"2. Upload pièce jointe (si présente)"| S3
+    Controller -->|"3. Envoi notification JSON"| SQS
+```
+
+#### 2. Implémentation dans l'API Express
+
+- **Configuration Floci (`api/src/config/floci.js`)** : centralise `FLOCI_ENDPOINT` (`http://localhost:4566`), `AWS_REGION` (`us-east-1`), `FLOCI_S3_BUCKET` (`devsecops-portfolio-bucket`) et `FLOCI_SQS_QUEUE_NAME` (`contact-notifications`).
+- **Middleware d'upload (`api/src/middleware/uploadAttachment.js`)** : accepte les requêtes `application/json` classiques ainsi que `multipart/form-data` avec un fichier optionnel `attachment` (taille max 5 Mo, types MIME autorisés : PDF, TXT, CSV, JSON, JPEG, PNG, WEBP).
+- **Service Floci (`api/src/services/flociService.js`)** :
+  - **S3 (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`)** : vérifie/crée le bucket si absent, nettoie le nom du fichier, dépose l'objet sous `contacts/<id>/<timestamp>-<filename>` et génère une URL pré-signée.
+  - **SQS (`@aws-sdk/client-sqs`)** : publie l'événement `CONTACT_MESSAGE_CREATED` (avec les métadonnées de la pièce jointe le cas échéant) dans la file `contact-notifications`.
+- **Contrôleur & Route (`api/src/controllers/contactController.js`, `api/src/routes/contactRoutes.js`)** : enchaîne validation Zod, insertion Prisma dans PostgreSQL puis publication vers Floci S3/SQS.
+
+#### 3. Test de communication en local
+
+Envoyer un message de contact avec une pièce jointe :
+
+```bash
+curl -sS -X POST http://localhost:4000/api/contact \
+  -F "name=Houssem Mbarki" \
+  -F "email=houssem@devsecops.local" \
+  -F "message=Test intégration Express -> Floci S3 + SQS" \
+  -F "attachment=@/tmp/demo-attachment.txt;type=text/plain"
+```
+
+Vérifier la pièce jointe dans Floci S3 et la notification dans Floci SQS :
+
+```bash
+aws --profile floci --endpoint-url http://localhost:4566 \
+  s3 ls s3://devsecops-portfolio-bucket/contacts/ --recursive
+
+aws --profile floci --endpoint-url http://localhost:4566 \
+  sqs receive-message \
+  --queue-url http://localhost:4566/000000000000/contact-notifications \
+  --message-attribute-names All
+```
+
+#### 4. Capture du résultat
+
+![Résultat de la communication Express API avec Floci S3 et SQS](images/59-express-floci-result.png)
+
+**Résultat :**
+
+- Le message a été enregistré dans PostgreSQL (`id: "2"`).
+- La pièce jointe `demo-attachment.txt` (53 octets) a été stockée dans Floci S3 (`contacts/2/1796932058600-demo-attachment.txt`) avec génération d'une `presignedUrl`.
+- La notification `CONTACT_MESSAGE_CREATED` (`MessageId: 30b7046d-b558-4dcc-8ae5-7958b0349e5b`) a été reçue dans la file SQS `contact-notifications`.
+
+### 115. Intégration de Floci dans Docker Compose
+
+**Objectif :** Ajouter le service **Floci** directement dans `docker-compose.yml` afin de lancer l'ensemble de la stack (`postgres`, `floci`, `api`, `frontend`) sur le réseau `portfolio-net`.
+
+#### 1. Configuration ajoutée dans `docker-compose.yml`
+
+- **Service `floci`** (`floci/floci:latest`, conteneur `portfolio-floci`) :
+  - Expose le port `4566:4566`.
+  - Monte le volume persistant `floci_data:/app/data` (`FLOCI_STORAGE_PERSISTENT_PATH=/app/data`) et `/var/run/docker.sock:/var/run/docker.sock` pour le support Lambda.
+  - Utilise le healthcheck intégré `/usr/local/bin/healthcheck.sh`.
+- **Service `api`** :
+  - Pointe désormais vers `FLOCI_ENDPOINT=http://floci:4566` via le DNS interne Docker Compose.
+  - Dépend de `postgres` et `floci` avec `condition: service_healthy`.
+
+#### 2. Validation de la configuration
+
+```bash
+docker compose config -q && docker compose config --services
+```
+
+Services déclarés : `floci`, `postgres`, `api`, `frontend`.
+
+Pour démarrer toute la stack avec Docker Compose :
+
+```bash
+docker compose up -d --build
+```
+
+### 116. Tests d'intégration avec Floci dans GitHub Actions
+
+**Objectif :** Exécuter les tests d'intégration Express (`PostgreSQL` + `Floci S3/SQS`) directement dans GitHub Actions à l'aide d'un `service container`, sans aucun compte AWS réel.
+
+#### 1. Configuration des workflows GitHub Actions
+
+- **Workflow dédié [floci-integration-tests.yml](.github/workflows/floci-integration-tests.yml)** (et job `api-tests` dans [activity-6-tests.yml](.github/workflows/activity-5-tests.yml)) :
+  - Déclare le service container `floci` (`floci/floci:latest`) sur le port `4566:4566` avec le healthcheck `/usr/local/bin/healthcheck.sh`, en parallèle du service `postgres`.
+  - Configure les variables d'environnement de test sans identifiants AWS réels (`FLOCI_ENABLED=true`, `FLOCI_STRICT=true`, `FLOCI_ENDPOINT=http://localhost:4566`, `AWS_EC2_METADATA_DISABLED=true`).
+  - Vérifie l'état prêt de Floci (`curl -fsS http://localhost:4566/_floci/init`) puis exécute `npm test`.
+
+#### 2. Tests d'intégration exécutés (`api/tests/floci.integration.test.js`)
+
+- `POST /api/contact` en `multipart/form-data` avec pièce jointe : vérifie la persistance PostgreSQL, le stockage effectif de l'objet dans Floci S3 (`GetObjectCommand`) et la réception de l'événement `CONTACT_MESSAGE_CREATED` dans Floci SQS (`ReceiveMessageCommand`).
+- `POST /api/contact` en JSON : vérifie l'envoi de la notification SQS avec `hasAttachment: false`.
+
+**Résultat local équivalent (`npm run test:integration`) :** `5 passed, 5 total` (`17 passed, 17 total`).
