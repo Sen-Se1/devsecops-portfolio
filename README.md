@@ -573,7 +573,7 @@ docker compose up -d --build
 
 #### 1. Configuration des workflows GitHub Actions
 
-- **Workflow dédié [floci-integration-tests.yml](.github/workflows/floci-integration-tests.yml)** (et job `api-tests` dans [activity-6-tests.yml](.github/workflows/activity-5-tests.yml)) :
+- **Workflow dédié [floci-integration-tests.yml](.github/workflows/floci-integration-tests.yml)** (et job `api-tests` dans [activity-6-tests.yml](.github/workflows/activity-6-tests.yml)) :
   - Déclare le service container `floci` (`floci/floci:latest`) sur le port `4566:4566` avec le healthcheck `/usr/local/bin/healthcheck.sh`, en parallèle du service `postgres`.
   - Configure les variables d'environnement de test sans identifiants AWS réels (`FLOCI_ENABLED=true`, `FLOCI_STRICT=true`, `FLOCI_ENDPOINT=http://localhost:4566`, `AWS_EC2_METADATA_DISABLED=true`).
   - Vérifie l'état prêt de Floci (`curl -fsS http://localhost:4566/_floci/init`) puis exécute `npm test`.
@@ -605,3 +605,138 @@ docker compose up -d --build
 - **LocalStack** convient aux équipes déjà outillées avec une **licence commerciale** ayant besoin d'émuler des services AWS spécialisés ou de partager des états (*Cloud Pods*).
 - **Le Cloud AWS réel** reste indispensable pour la **pré-production, la validation IAM/réseau réelle, les tests de charge et la production**.
 
+## XXIII. Introduction à Terraform
+
+### 118. Installation et vérification de Terraform
+
+**Objectif :** Installer le binaire officiel **Terraform** (`linux_amd64`) avec vérification d'intégrité SHA-256 et contrôler la version installée.
+
+#### 1. Installation du binaire officiel
+
+```bash
+curl -fsSL -o /tmp/terraform_1.17.3_linux_amd64.zip \
+  https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip
+curl -fsSL -o /tmp/terraform_1.17.3_SHA256SUMS \
+  https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_SHA256SUMS
+
+cd /tmp && grep terraform_1.17.3_linux_amd64.zip terraform_1.17.3_SHA256SUMS | sha256sum -c -
+unzip -o -j /tmp/terraform_1.17.3_linux_amd64.zip terraform -d ~/.local/bin
+chmod +x ~/.local/bin/terraform
+```
+
+#### 2. Vérification de l'installation
+
+```bash
+which terraform
+terraform version
+```
+
+Résultat :
+
+```text
+/home/sense1/.local/bin/terraform
+Terraform v1.17.3
+on linux_amd64
+```
+
+#### 3. Capture d'écran
+
+![Vérification de l'installation de Terraform](images/60-terraform-version.png)
+
+### 119. Premier projet Terraform configuré pour Floci
+
+**Objectif :** Créer un projet Terraform dans le dossier `terraform/` avec `providers.tf`, `main.tf`, `variables.tf` et `outputs.tf`, et configurer le provider `hashicorp/aws` pour cibler les endpoints locaux de **Floci** (`http://localhost:4566`).
+
+#### 1. Structure et configuration du projet
+
+- [`terraform/providers.tf`](terraform/providers.tf) : configure `hashicorp/aws` (`~> 5.0`) avec `s3_use_path_style = true`, `skip_credentials_validation = true`, `skip_metadata_api_check = true`, `skip_requesting_account_id = true` et le bloc `endpoints` pointant vers `var.floci_endpoint` (`s3`, `sqs`, `sns`, `dynamodb`, `iam`, `lambda`, `secretsmanager`, `sts`, `logs`, `cloudwatch`).
+- [`terraform/variables.tf`](terraform/variables.tf) : définit `aws_region`, `floci_endpoint`, `aws_access_key`, `aws_secret_key`, `project_name`, `environment`, `s3_bucket_name`, `sqs_queue_name` et `dynamodb_table_name`.
+- [`terraform/main.tf`](terraform/main.tf) : déclare un bucket S3 (`aws_s3_bucket.attachments`), une file SQS (`aws_sqs_queue.notifications`) et une table DynamoDB (`aws_dynamodb_table.contacts`).
+- [`terraform/outputs.tf`](terraform/outputs.tf) : expose `floci_endpoint`, `s3_bucket_name`, `s3_bucket_arn`, `sqs_queue_url`, `sqs_queue_arn`, `dynamodb_table_name` et `dynamodb_table_arn`.
+
+### 120. Initialisation, formatage, validation et planification Terraform
+
+**Objectif :** Initialiser le projet Terraform, formater les fichiers HCL, valider la syntaxe et prévisualiser le plan d'exécution contre Floci.
+
+#### 1. Commandes exécutées
+
+```bash
+cd terraform
+terraform init
+terraform fmt
+terraform validate
+terraform plan
+```
+
+#### 2. Capture du résultat
+
+![Exécution de terraform init, fmt, validate et plan](images/61-terraform-plan.png)
+
+**Résultat :**
+
+- `terraform init` : provider `hashicorp/aws v5.100.0` initialisé.
+- `terraform fmt` : formatage des fichiers `.tf` vérifié.
+- `terraform validate` : `Success! The configuration is valid.`
+- `terraform plan` : `Plan: 3 to add, 0 to change, 0 to destroy.` (`aws_s3_bucket.attachments`, `aws_sqs_queue.notifications`, `aws_dynamodb_table.contacts`).
+
+### 121. Création automatique de ressources dans Floci avec Terraform (S3, SQS, DynamoDB)
+
+**Objectif :** Provisionner automatiquement un bucket **S3**, une file **SQS** et une table **DynamoDB** dans **Floci** à l'aide de `terraform apply`, puis vérifier leur création via AWS CLI.
+
+#### 1. Fichier Terraform (`terraform/main.tf`)
+
+```hcl
+locals {
+  common_tags = {
+    Project     = var.project_name
+    Environment = var.environment
+    ManagedBy   = "Terraform"
+  }
+}
+
+resource "aws_s3_bucket" "attachments" {
+  bucket        = var.s3_bucket_name
+  force_destroy = true
+  tags          = local.common_tags
+}
+
+resource "aws_sqs_queue" "notifications" {
+  name = var.sqs_queue_name
+  tags = local.common_tags
+}
+
+resource "aws_dynamodb_table" "contacts" {
+  name         = var.dynamodb_table_name
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
+
+  attribute {
+    name = "id"
+    type = "S"
+  }
+
+  tags = local.common_tags
+}
+```
+
+#### 2. Application et vérification des ressources
+
+```bash
+cd terraform
+terraform apply -auto-approve
+
+aws --profile floci --endpoint-url http://localhost:4566 s3 ls
+aws --profile floci --endpoint-url http://localhost:4566 sqs list-queues
+aws --profile floci --endpoint-url http://localhost:4566 dynamodb list-tables
+```
+
+#### 3. Capture du résultat (`terraform apply`)
+
+![Résultat de terraform apply et vérification S3, SQS, DynamoDB dans Floci](images/62-terraform-apply.png)
+
+**Résultat :**
+
+- `Apply complete! Resources: 3 added, 0 changed, 0 destroyed.`
+- **S3** : `devsecops-portfolio-tf-bucket` (`arn:aws:s3:::devsecops-portfolio-tf-bucket`)
+- **SQS** : `http://localhost:4566/000000000000/contact-notifications-tf` (`arn:aws:sqs:us-east-1:000000000000:contact-notifications-tf`)
+- **DynamoDB** : `devsecops-contacts-tf` (`arn:aws:dynamodb:us-east-1:000000000000:table/devsecops-contacts-tf`)
