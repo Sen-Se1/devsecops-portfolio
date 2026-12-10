@@ -902,3 +902,85 @@ terraform -chdir=terraform/environments/dev destroy -auto-approve
 - `terraform validate`: `Success! The configuration is valid.` for root `terraform/`, `environments/dev`, `environments/staging`, and `environments/prod`.
 - `terraform plan`: `Plan: 3 to add, 0 to change, 0 to destroy.` for all three environments with isolated resource names, tags, retention policies, and protection flags.
 - `terraform apply` + `terraform destroy` (`dev` verification against Floci): Provisioned `devsecops-portfolio-dev-attachments`, `devsecops-portfolio-dev-notifications`, and `devsecops-portfolio-dev-contacts` (`Apply complete! Resources: 3 added, 0 changed, 0 destroyed.`), verified in Floci via AWS CLI, and destroyed cleanly (`Destroy complete! Resources: 3 destroyed.`).
+
+### 126. Role of the Terraform State File (`terraform.tfstate`)
+
+The **Terraform State** (`terraform.tfstate`) is the source-of-truth snapshot that maps your HCL resource declarations (e.g., `module.portfolio_stack.module.storage.aws_s3_bucket.this`) to real-world infrastructure resources and their IDs/ARNs in AWS or Floci.
+
+- **Resource mapping & dependency tracking:** Records resource IDs, ARNs, and attribute dependencies so Terraform knows the exact creation and destruction order.
+- **Drift & change detection:** Compares the desired `.tf` configuration against the last known state (and refreshes live attributes) to compute minimal `plan` diffs (`create`, `update`, `destroy`).
+- **Team collaboration & security:** Because state files can contain sensitive values (e.g., keys, endpoints, secrets) and must not be edited concurrently, they should never be committed to Git (`*.tfstate*` is gitignored) and should instead be stored in a **remote backend** with state locking.
+
+### 127. Configuring an S3 Remote Backend in Floci
+
+**Objective:** Store each environment's Terraform state remotely in an **S3** bucket hosted in **Floci** (`devsecops-terraform-state`) with S3 native state locking (`use_lockfile = true`, creating `.tflock` objects during active runs).
+
+#### 1. Bootstrap the Floci State Bucket
+
+```bash
+# Ensure the S3 state bucket exists with versioning enabled
+aws --profile floci --endpoint-url http://localhost:4566 s3 mb s3://devsecops-terraform-state
+aws --profile floci --endpoint-url http://localhost:4566 s3api put-bucket-versioning \
+  --bucket devsecops-terraform-state \
+  --versioning-configuration Status=Enabled
+```
+
+#### 2. S3 Backend Configuration (`providers.tf`)
+
+Each Terraform root configuration uses a distinct state key inside `s3://devsecops-terraform-state`:
+
+- `terraform/providers.tf` -> `key = "root/terraform.tfstate"`
+- `terraform/environments/dev/providers.tf` -> `key = "environments/dev/terraform.tfstate"`
+- `terraform/environments/staging/providers.tf` -> `key = "environments/staging/terraform.tfstate"`
+- `terraform/environments/prod/providers.tf` -> `key = "environments/prod/terraform.tfstate"`
+
+Example from `terraform/environments/dev/providers.tf`:
+
+```hcl
+terraform {
+  required_version = ">= 1.10.0"
+
+  backend "s3" {
+    bucket                      = "devsecops-terraform-state"
+    key                         = "environments/dev/terraform.tfstate"
+    region                      = "us-east-1"
+    access_key                  = "test"
+    secret_key                  = "test"
+    use_path_style              = true
+    use_lockfile                = true
+    skip_credentials_validation = true
+    skip_metadata_api_check     = true
+    skip_requesting_account_id  = true
+    skip_region_validation      = true
+    skip_s3_checksum            = true
+
+    endpoints = {
+      s3 = "http://localhost:4566"
+    }
+  }
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+```
+
+#### 3. Verification Output
+
+```bash
+terraform -chdir=terraform/environments/dev init -migrate-state -force-copy
+terraform -chdir=terraform/environments/dev apply -auto-approve
+
+aws --profile floci --endpoint-url http://localhost:4566 s3 ls s3://devsecops-terraform-state --recursive
+terraform -chdir=terraform/environments/dev state list
+terraform -chdir=terraform/environments/dev plan
+```
+
+**Result:**
+
+- `Successfully configured the backend "s3"!` across root, `dev`, `staging`, and `prod` configurations.
+- Remote state object verified in Floci: `environments/dev/terraform.tfstate` (`8365` bytes) inside `s3://devsecops-terraform-state`.
+- `terraform -chdir=terraform/environments/dev state list` returns all 3 module-managed resources from remote S3 state, and `terraform plan` confirms `No changes. Your infrastructure matches the configuration.`
