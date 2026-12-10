@@ -1046,6 +1046,7 @@ terraform plan
 
 - Added `aws_s3_bucket_public_access_block` (`block_public_acls`, `block_public_policy`, `ignore_public_acls`, `restrict_public_buckets`) and `aws_s3_bucket_server_side_encryption_configuration` (`AES256`, with `#trivy:ignore:AWS-0132` documented for local Floci SSE-S3 usage) in `terraform/modules/storage/main.tf`.
 - Enabled `sqs_managed_sse_enabled = true` on `aws_sqs_queue.this` in `terraform/modules/notifications/main.tf`.
+- Added a dedicated `aws_kms_key.this` (`enable_key_rotation = true`) and `server_side_encryption` (`kms_key_arn`) on `aws_dynamodb_table.this` in `terraform/modules/database/main.tf` (with `kms` endpoint routed to Floci).
 - Verified locally with `aquasec/trivy:0.69.3`:
 
 ```bash

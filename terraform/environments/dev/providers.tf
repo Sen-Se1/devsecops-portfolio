@@ -41,6 +41,7 @@ provider "aws" {
     cloudwatch     = var.floci_endpoint
     dynamodb       = var.floci_endpoint
     iam            = var.floci_endpoint
+    kms            = var.floci_endpoint
     lambda         = var.floci_endpoint
     logs           = var.floci_endpoint
     s3             = var.floci_endpoint
