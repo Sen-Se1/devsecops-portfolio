@@ -984,3 +984,76 @@ terraform -chdir=terraform/environments/dev plan
 - `Successfully configured the backend "s3"!` across root, `dev`, `staging`, and `prod` configurations.
 - Remote state object verified in Floci: `environments/dev/terraform.tfstate` (`8365` bytes) inside `s3://devsecops-terraform-state`.
 - `terraform -chdir=terraform/environments/dev state list` returns all 3 module-managed resources from remote S3 state, and `terraform plan` confirms `No changes. Your infrastructure matches the configuration.`
+
+### 128. Enabling State Locking and Verifying Concurrent Run Blocking
+
+**Objective:** Enable remote state locking (`use_lockfile = true` in the `s3` backend) and verify that a second simultaneous Terraform run against the same environment is blocked while the lock is held.
+
+#### 1. Concurrent Execution Test
+
+```bash
+cd terraform/environments/staging
+
+# Start a long-running apply in the background (acquires the S3 .tflock file)
+terraform apply -auto-approve &
+
+# Verify the lock file exists in Floci S3 while apply is in progress
+aws --profile floci --endpoint-url http://localhost:4566 \
+  s3 ls s3://devsecops-terraform-state/environments/staging/
+
+# Launch a second concurrent execution (blocked by the state lock)
+terraform plan
+```
+
+#### 2. Result Screenshot
+
+![Terraform state lock blocking a second concurrent execution](images/65-terraform-state-lock.png)
+
+**Result:**
+
+- While the first `terraform apply` holds the lock (`environments/staging/terraform.tfstate.tflock`, `253` bytes in `s3://devsecops-terraform-state`), the second `terraform plan` exits immediately (`exit code 1`) with `Error: Error acquiring the state lock` (`412 PreconditionFailed`).
+- The lock metadata identifies the holder (`Operation: OperationTypeApply`, `Who: sense1@SenSe1-Laptop`, `ID: d4c6784e-262a-d8f4-870a-6a43a2ba255d`, `Version: 1.17.3`).
+- Once the first execution completes (and after cleanup with `terraform destroy -auto-approve`), the `.tflock` file is automatically released from Floci S3.
+
+### 129. Adding Trivy IaC Scan to the CI Pipeline
+
+**Objective:** Add automated **Trivy IaC** (`config` scan) analysis for all Terraform modules and environments to `.github/workflows/activity-6-tests.yml`, while running `docker-build` on GitHub-hosted `ubuntu-24.04` runners and publishing signed images to **GHCR** and **Docker Hub**.
+
+#### 1. CI Pipeline Stage (`iac-scan`)
+
+```yaml
+  iac-scan:
+    name: "IaC Security Scan (Trivy)"
+    needs: sast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Run Trivy IaC scan on Terraform
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+```
+
+#### 2. Terraform Security Hardening & Local Verification
+
+- Added `aws_s3_bucket_public_access_block` (`block_public_acls`, `block_public_policy`, `ignore_public_acls`, `restrict_public_buckets`) and `aws_s3_bucket_server_side_encryption_configuration` (`AES256`, with `#trivy:ignore:AWS-0132` documented for local Floci SSE-S3 usage) in `terraform/modules/storage/main.tf`.
+- Enabled `sqs_managed_sse_enabled = true` on `aws_sqs_queue.this` in `terraform/modules/notifications/main.tf`.
+- Verified locally with `aquasec/trivy:0.69.3`:
+
+```bash
+docker run --rm -v "$(pwd):/workspace" aquasec/trivy:0.69.3 config \
+  --severity HIGH,CRITICAL --format table --exit-code 1 /workspace/terraform
+```
+
+**Result:**
+
+- Trivy IaC scan passes with **0** `HIGH` / `CRITICAL` misconfigurations across root `terraform/`, `environments/{dev,staging,prod}`, `modules/database`, `modules/notifications`, and `modules/storage`.
+- `docker-build` in `.github/workflows/activity-6-tests.yml` now depends on `iac-scan`, runs on GitHub-hosted `ubuntu-24.04`, and pushes, signs (Cosign), and verifies multi-architecture images on **GHCR** and **Docker Hub** (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`).
