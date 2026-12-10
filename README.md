@@ -584,3 +584,24 @@ docker compose up -d --build
 - `POST /api/contact` en JSON : vérifie l'envoi de la notification SQS avec `hasAttachment: false`.
 
 **Résultat local équivalent (`npm run test:integration`) :** `5 passed, 5 total` (`17 passed, 17 total`).
+
+### 117. Comparaison : Floci vs LocalStack vs Cloud AWS réel
+
+**Objectif :** Synthétiser les différences principales entre **Floci**, **LocalStack** et le **Cloud AWS réel** afin de justifier le choix de l'outil selon le contexte (développement local, CI/CD ou production).
+
+#### 1. Tableau comparatif
+
+| Critère | Floci | LocalStack | Cloud AWS réel |
+|---|---|---|---|
+| **Licence & accès** | Open source (**MIT**), aucun compte ni token requis | Image unifiée avec compte et `LOCALSTACK_AUTH_TOKEN` requis ; gratuit uniquement en non-commercial, plans commerciaux payants | Service propriétaire managé ; compte AWS et identifiants IAM obligatoires |
+| **Services** | ~35–45+ services AWS courants (S3, SQS, SNS, DynamoDB, Lambda, IAM, Secrets Manager, RDS…) | Large couverture (services de base en Free Tier ; services avancés et Cloud Pods dans les plans payants) | Catalogue complet AWS (200+ services managés et fonctionnalités complètes) |
+| **Fidélité** | Bonne fidélité fonctionnelle (handlers rapides + conteneurs Docker pour Lambda/RDS), comportements IAM/limites simplifiés | Très bonne fidélité d'émulation (notamment IAM et intégrations avancées dans les éditions payantes) | **100 % réelle** (réseau, IAM strict, latence, quotas, VPC et SLA authentiques) |
+| **Coût** | **Gratuit** (0 USD), sans restriction commerciale | Gratuit en usage non-commercial ; payant en entreprise (à partir d'env. 39 USD/utilisateur/mois) | Facturation à l'usage (*pay-as-you-go*) au-delà du Free Tier |
+| **Usage en CI** | Idéal : `service container` léger, démarrage rapide, zéro secret/token ni compte cloud | Adapté à la CI, mais impose la gestion d'un token (`LOCALSTACK_AUTH_TOKEN`) et d'une licence en contexte professionnel | Coûteux et plus lent (authentification OIDC/IAM, délais de provisionnement, nettoyage requis) ; réservé au staging/E2E réel |
+
+#### 2. Synthèse
+
+- **Floci** est idéal pour le **développement local et les pipelines CI/CD** (tests d'intégration S3, SQS, DynamoDB, Lambda) grâce à sa licence MIT sans token ni coût.
+- **LocalStack** convient aux équipes déjà outillées avec une **licence commerciale** ayant besoin d'émuler des services AWS spécialisés ou de partager des états (*Cloud Pods*).
+- **Le Cloud AWS réel** reste indispensable pour la **pré-production, la validation IAM/réseau réelle, les tests de charge et la production**.
+
