@@ -789,3 +789,116 @@ aws --profile floci --endpoint-url http://localhost:4566 dynamodb list-tables
 
 - `Destroy complete! Resources: 3 destroyed.` (`aws_s3_bucket.attachments`, `aws_dynamodb_table.contacts`, `aws_sqs_queue.notifications`).
 - AWS CLI verification confirms that `devsecops-portfolio-tf-bucket`, `contact-notifications-tf`, and `devsecops-contacts-tf` are no longer present in Floci.
+
+## XXIV. Advanced Terraform
+
+### 124. Refactoring Terraform Configuration into Reusable Modules
+
+**Objective:** Refactor the flat Terraform configuration into composable, reusable modules so infrastructure components (`S3`, `SQS`, `DynamoDB`) can be shared across environments without duplicating resource definitions.
+
+#### 1. Modular Directory Architecture
+
+```text
+terraform/
+├── main.tf
+├── outputs.tf
+├── providers.tf
+├── variables.tf
+├── modules/
+│   ├── storage/              # Reusable S3 bucket module
+│   │   ├── main.tf
+│   │   ├── variables.tf
+│   │   └── outputs.tf
+│   ├── notifications/        # Reusable SQS queue module
+│   │   ├── main.tf
+│   │   ├── variables.tf
+│   │   └── outputs.tf
+│   ├── database/             # Reusable DynamoDB table module
+│   │   ├── main.tf
+│   │   ├── variables.tf
+│   │   └── outputs.tf
+│   └── portfolio_stack/      # Composition module combining all 3 services + common tags
+│       ├── main.tf
+│       ├── variables.tf
+│       └── outputs.tf
+└── environments/
+    ├── dev/
+    ├── staging/
+    └── prod/
+```
+
+#### 2. Module Responsibilities
+
+| Module | Resources Managed | Key Inputs | Key Outputs |
+| :--- | :--- | :--- | :--- |
+| `modules/storage` | `aws_s3_bucket.this` | `bucket_name`, `force_destroy`, `tags` | `bucket_name`, `bucket_arn` |
+| `modules/notifications` | `aws_sqs_queue.this` | `queue_name`, `message_retention_seconds`, `visibility_timeout_seconds`, `tags` | `queue_url`, `queue_arn` |
+| `modules/database` | `aws_dynamodb_table.this` | `table_name`, `billing_mode`, `hash_key`, `point_in_time_recovery_enabled`, `deletion_protection_enabled`, `tags` | `table_name`, `table_arn` |
+| `modules/portfolio_stack` | Composes `storage`, `notifications`, and `database` | `project_name`, `environment`, plus module-specific overrides | `s3_bucket_*`, `sqs_queue_*`, `dynamodb_table_*` |
+
+#### 3. Root Composition (`terraform/main.tf`)
+
+```hcl
+module "portfolio_stack" {
+  source = "./modules/portfolio_stack"
+
+  project_name = var.project_name
+  environment  = var.environment
+
+  s3_bucket_name   = var.s3_bucket_name
+  s3_force_destroy = var.s3_force_destroy
+
+  sqs_queue_name                 = var.sqs_queue_name
+  sqs_message_retention_seconds  = var.sqs_message_retention_seconds
+  sqs_visibility_timeout_seconds = var.sqs_visibility_timeout_seconds
+
+  dynamodb_table_name                    = var.dynamodb_table_name
+  dynamodb_billing_mode                  = var.dynamodb_billing_mode
+  dynamodb_point_in_time_recovery_enabled = var.dynamodb_point_in_time_recovery_enabled
+  dynamodb_deletion_protection_enabled    = var.dynamodb_deletion_protection_enabled
+}
+```
+
+### 125. Separate Environment Configurations (`dev`, `staging`, `prod`)
+
+**Objective:** Isolate state, naming, and operational safeguards per environment (`dev`, `staging`, `prod`) while reusing `modules/portfolio_stack` and targeting Floci locally.
+
+#### 1. Environment Differences
+
+| Setting | `dev` (`environments/dev`) | `staging` (`environments/staging`) | `prod` (`environments/prod`) |
+| :--- | :--- | :--- | :--- |
+| **Environment Tag** | `dev` | `staging` | `prod` |
+| **S3 Bucket Name** | `devsecops-portfolio-dev-attachments` | `devsecops-portfolio-staging-attachments` | `devsecops-portfolio-prod-attachments` |
+| **S3 `force_destroy`** | `true` | `true` | `false` |
+| **SQS Queue Name** | `devsecops-portfolio-dev-notifications` | `devsecops-portfolio-staging-notifications` | `devsecops-portfolio-prod-notifications` |
+| **SQS Retention** | `86400` (1 day) | `345600` (4 days) | `1209600` (14 days) |
+| **SQS Visibility Timeout** | `30` seconds | `60` seconds | `120` seconds |
+| **DynamoDB Table Name** | `devsecops-portfolio-dev-contacts` | `devsecops-portfolio-staging-contacts` | `devsecops-portfolio-prod-contacts` |
+| **DynamoDB PITR** | `false` | `true` | `true` |
+| **DynamoDB Deletion Protection** | `false` | `false` | `true` |
+
+#### 2. Validation and Execution Commands
+
+```bash
+# Format check across all modules and environments
+terraform -chdir=terraform fmt -recursive -check
+
+# Validate & plan each isolated environment
+for env in dev staging prod; do
+  terraform -chdir="terraform/environments/${env}" init
+  terraform -chdir="terraform/environments/${env}" validate
+  terraform -chdir="terraform/environments/${env}" plan
+done
+
+# Example live deployment & cleanup in dev against Floci
+terraform -chdir=terraform/environments/dev apply -auto-approve
+aws --profile floci --endpoint-url http://localhost:4566 s3 ls
+terraform -chdir=terraform/environments/dev destroy -auto-approve
+```
+
+**Result:**
+
+- `terraform fmt -recursive -check`: Passed with zero formatting issues across `terraform/` and all submodules/environments.
+- `terraform validate`: `Success! The configuration is valid.` for root `terraform/`, `environments/dev`, `environments/staging`, and `environments/prod`.
+- `terraform plan`: `Plan: 3 to add, 0 to change, 0 to destroy.` for all three environments with isolated resource names, tags, retention policies, and protection flags.
+- `terraform apply` + `terraform destroy` (`dev` verification against Floci): Provisioned `devsecops-portfolio-dev-attachments`, `devsecops-portfolio-dev-notifications`, and `devsecops-portfolio-dev-contacts` (`Apply complete! Resources: 3 added, 0 changed, 0 destroyed.`), verified in Floci via AWS CLI, and destroyed cleanly (`Destroy complete! Resources: 3 destroyed.`).
