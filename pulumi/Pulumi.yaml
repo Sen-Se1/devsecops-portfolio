@@ -1,0 +1,7 @@
+name: devsecops-portfolio-pulumi
+description: Minimal Pulumi TypeScript example provisioning an S3 bucket in local Floci
+runtime:
+  name: nodejs
+  options:
+    packagemanager: npm
+

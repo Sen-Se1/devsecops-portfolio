@@ -1134,3 +1134,32 @@ TF_DATA_DIR=/tmp/tofu-dev-data tofu -chdir=terraform/environments/dev plan
 | **Exclusive / Notable Features** | HCP Terraform native integration, HashiCorp-maintained ecosystem | Native client-side state & plan encryption, `early` variable evaluation in backends/modules |
 | **Community & Governance** | HashiCorp / IBM | Community-driven under the Linux Foundation |
 | **CI/CD & Floci Integration** | Identical CLI flags (`fmt`, `validate`, `plan`, `apply`, `destroy`) | Identical CLI workflow (`tofu fmt`, `validate`, `plan`, `apply`, `destroy`) against Floci |
+
+### 133. Discovering Pulumi with Floci and Comparing Terraform, OpenTofu, and Pulumi
+
+**Objective:** Provision an **S3** bucket (`devsecops-portfolio-pulumi-bucket`) with Public Access Block in **Floci** using **Pulumi** (`v3.280.0`) and **TypeScript**, then compare Terraform, OpenTofu, and Pulumi.
+
+#### 1. Executed Commands (`pulumi/`)
+
+```bash
+cd pulumi
+npm install
+PULUMI_BACKEND_URL="file://$(pwd)/.pulumi-state" PULUMI_CONFIG_PASSPHRASE="" pulumi stack select dev --create
+PULUMI_BACKEND_URL="file://$(pwd)/.pulumi-state" PULUMI_CONFIG_PASSPHRASE="" pulumi up --yes
+
+aws --profile floci --endpoint-url http://localhost:4566 s3 ls
+
+# Cleanup
+PULUMI_BACKEND_URL="file://$(pwd)/.pulumi-state" PULUMI_CONFIG_PASSPHRASE="" pulumi destroy --yes
+```
+
+**Result:**
+
+- `pulumi up --yes`: Provisioned `+ 4 created` resources (`pulumi:pulumi:Stack`, `pulumi:providers:aws`, `aws:s3:BucketV2`, `aws:s3:BucketPublicAccessBlock`) in Floci in `2s`, exporting `s3BucketName = "devsecops-portfolio-pulumi-bucket"` and `s3BucketArn = "arn:aws:s3:::devsecops-portfolio-pulumi-bucket"`.
+- Verified via AWS CLI: `devsecops-portfolio-pulumi-bucket` appeared in `aws --profile floci --endpoint-url http://localhost:4566 s3 ls`, and was cleanly removed with `pulumi destroy --yes` (`- 4 deleted`).
+
+#### 2. Terraform vs OpenTofu vs Pulumi Comparison
+
+- **Terraform** uses declarative **HCL** (`.tf`) with HashiCorp's **BSL 1.1** license and the `registry.terraform.io` provider ecosystem; it excels at standardized, team-wide declarative infrastructure.
+- **OpenTofu** is a **drop-in open-source fork (MPL 2.0)** maintained by the Linux Foundation that uses the exact same HCL syntax and state model, plus community features such as client-side state/plan encryption and early variable evaluation.
+- **Pulumi** uses general-purpose programming languages (**TypeScript**, **Python**, **Go**, etc.) under **Apache 2.0**, enabling real loops, conditionals, type-checking, unit tests, and code reuse alongside existing application stacks while managing state declaratively.

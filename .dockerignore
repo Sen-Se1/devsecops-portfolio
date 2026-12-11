@@ -8,3 +8,6 @@ images
 .env
 .env.*
 api/node_modules
+pulumi/node_modules
+pulumi/.pulumi
+pulumi/.pulumi-state
