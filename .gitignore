@@ -55,3 +55,5 @@ override.tf.json
 .terraformrc
 terraform.rc
 **/.terragrunt-cache/
+ansible/inventory.terraform.ini
+ansible/group_vars/terraform_vars.yml

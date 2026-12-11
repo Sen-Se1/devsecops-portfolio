@@ -1163,3 +1163,73 @@ PULUMI_BACKEND_URL="file://$(pwd)/.pulumi-state" PULUMI_CONFIG_PASSPHRASE="" pul
 - **Terraform** uses declarative **HCL** (`.tf`) with HashiCorp's **BSL 1.1** license and the `registry.terraform.io` provider ecosystem; it excels at standardized, team-wide declarative infrastructure.
 - **OpenTofu** is a **drop-in open-source fork (MPL 2.0)** maintained by the Linux Foundation that uses the exact same HCL syntax and state model, plus community features such as client-side state/plan encryption and early variable evaluation.
 - **Pulumi** uses general-purpose programming languages (**TypeScript**, **Python**, **Go**, etc.) under **Apache 2.0**, enabling real loops, conditionals, type-checking, unit tests, and code reuse alongside existing application stacks while managing state declaratively.
+
+## XXV. Terraform + Ansible Automation
+
+### 134. End-to-End Infrastructure Provisioning and Server Configuration (`Terraform -> Ansible -> Docker / K3s`)
+
+**Objective:** Automate infrastructure creation with **Terraform** (network, target Ubuntu server, Floci cloud resources, and dynamic Ansible inventory) and immediately configure the provisioned server and deploy container/K3s workloads with **Ansible**.
+
+#### 1. Automation Workflow Diagram
+
+```mermaid
+flowchart LR
+    TF["Terraform (terraform/automation)"] --> NET["Docker Network + Ubuntu Node (devsecops-app-node)"]
+    TF --> FLOCI["Floci Cloud Resources (S3, SQS, DynamoDB + KMS)"]
+    TF --> INV["Dynamic Ansible Inventory + Vars (inventory.terraform.ini)"]
+    INV --> ANS["Ansible Playbook (terraform-k3s-docker.yml)"]
+    NET --> ANS
+    ANS --> CFG["Server Baseline (Python3, curl, jq, /etc/devsecops/infra.env)"]
+    ANS --> K3S["K3s Manifest (/opt/devsecops/k3s-portfolio.yaml)"]
+    ANS --> WEB["Docker Workload (devsecops-auto-web NGINX :18080 HTTP 200)"]
+```
+
+#### 2. Key Files
+
+- [`terraform/automation/main.tf`](terraform/automation/main.tf): Provisions `docker_network.infra` (`devsecops-automation-net`), `docker_container.app_server` (`devsecops-app-node`, `ubuntu:24.04`), Floci resources via `../modules/portfolio_stack`, and renders [`ansible/inventory.terraform.ini`](ansible/inventory.terraform.ini) + `ansible/group_vars/terraform_vars.yml` using `local_file`.
+- [`ansible/playbooks/terraform-k3s-docker.yml`](ansible/playbooks/terraform-k3s-docker.yml):
+  1. Connects to `devsecops-app-node`, bootstraps `python3`, installs `ca-certificates`, `curl`, and `jq`, writes `/etc/devsecops/infra.env` with Terraform outputs, and deploys the Kubernetes/K3s manifest `/opt/devsecops/k3s-portfolio.yaml`.
+  2. Deploys the `devsecops-auto-web` (`nginx:1.27-alpine`) Docker container connected to Terraform's `devsecops-automation-net` (`18080:80`) and verifies an HTTP `200` response.
+
+#### 3. Executed Commands & Result Screenshot
+
+```bash
+terraform -chdir=terraform/automation init
+terraform -chdir=terraform/automation apply -auto-approve
+ansible-playbook -i ansible/inventory.terraform.ini ansible/playbooks/terraform-k3s-docker.yml
+```
+
+![Terraform infrastructure provisioning followed by Ansible server and Docker/K3s configuration](images/67-terraform-ansible-automation.png)
+
+**Result:**
+
+- **Terraform (`terraform/automation`)**: Created all infrastructure resources (`11` total across Docker network/node, Floci S3/SQS/DynamoDB+KMS, and generated Ansible inventory/vars) and stored remote state in `s3://devsecops-terraform-state/automation/terraform.tfstate`.
+- **Ansible (`PLAY RECAP`)**: `devsecops-app-node` (`ok=8 changed=4 failed=0`) and `localhost` (`ok=3 changed=1 failed=0`) completed cleanly, confirming `jq-1.7`, `/etc/devsecops/infra.env`, `/opt/devsecops/k3s-portfolio.yaml`, and live HTTP `200` on `http://127.0.0.1:18080`.
+
+### 135. Full Infrastructure Destruction and Automated Rebuild
+
+**Objective:** Tear down the entire provisioned infrastructure and rebuild it from scratch using only the repository's automation scripts, measuring the full recovery time.
+
+#### 1. Automation Scripts
+
+- [`scripts/destroy-infra.sh`](scripts/destroy-infra.sh): Removes the Ansible-managed workload container (`devsecops-auto-web`) and destroys all Terraform-managed resources (`terraform -chdir=terraform/automation destroy -auto-approve`).
+- [`scripts/rebuild-infra.sh`](scripts/rebuild-infra.sh): Verifies the Floci remote state bucket, initializes Terraform, provisions all infrastructure resources, executes the Ansible playbook, and verifies HTTP `200` on `http://127.0.0.1:18080`.
+
+#### 2. Executed Commands
+
+```bash
+chmod +x scripts/destroy-infra.sh scripts/rebuild-infra.sh
+
+# 1. Destroy the entire infrastructure
+./scripts/destroy-infra.sh
+
+# 2. Rebuild everything solely with the automation script
+./scripts/rebuild-infra.sh
+```
+
+#### 3. Measured Timings & Result
+
+| Phase | Script | Outcome | Duration |
+| :--- | :--- | :--- | :--- |
+| **Full Teardown** | `./scripts/destroy-infra.sh` | Removed `devsecops-auto-web` + `Destroy complete! Resources: 11 destroyed.` | **12s** |
+| **Full Rebuild** | `./scripts/rebuild-infra.sh` | `11` Terraform resources created + Ansible configured (`ok=8` / `ok=3`) + HTTP `200` on `:18080` | **69s** (`1m 9s`) |
