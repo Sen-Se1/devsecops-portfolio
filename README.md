@@ -1233,3 +1233,385 @@ spec:
 - `curl -sk https://portfolio.local` → `200`.
 - `curl -sk https://portfolio.local/api/health` → `{"status":"ok","message":"API is running"}`.
 - Both routes fully functional over HTTPS from the physical machine.
+
+---
+
+## XXVII. Health Checks, Resource Limits, and Autoscaling
+
+### 156. Vérifier l'état de l'API avec /api/health
+
+**Objective:** Verify that the `/api/health` route exists and returns a successful response to serve as the health check endpoint for Kubernetes probes.
+
+#### Test health endpoint
+
+```bash
+curl -sk https://portfolio.local/api/health
+```
+
+**Expected output:**
+
+```json
+{"status":"ok","message":"API is running"}
+```
+
+**Result:**
+
+- The API exposes a health endpoint at `/api/health` on port 4000.
+- This endpoint returns a successful response indicating API availability.
+- Kubernetes readiness and liveness probes will use this route.
+
+---
+
+### 157. Ajouter une readinessProbe au Deployment de l'API
+
+**Objective:** Configure a **readinessProbe** to ensure the API container is ready to accept traffic before Kubernetes routes requests to it.
+
+#### Updated section — `k8s/api-deployment.yaml`
+
+```yaml
+      containers:
+        - name: api
+          image: sen5e1/devsecops-portfolio-api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 4000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: api-config
+            - secretRef:
+                name: api-secret
+            - secretRef:
+                name: postgres-secret
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+```
+
+**Configuration:**
+
+- **path:** `/api/health` — the endpoint that returns `200` when API is ready.
+- **initialDelaySeconds: 10** — wait 10 seconds after container start before the first probe.
+- **periodSeconds: 5** — probe every 5 seconds.
+
+**Result:**
+
+- The readinessProbe ensures the API pod is marked `Ready` only when the health endpoint responds successfully.
+- Kubernetes will not route traffic to the pod until the probe passes.
+
+---
+
+### 158. Ajouter une livenessProbe au Deployment de l'API
+
+**Objective:** Configure a **livenessProbe** to automatically restart the API container if it becomes unresponsive or stuck.
+
+#### Updated section — `k8s/api-deployment.yaml`
+
+```yaml
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+```
+
+**Configuration:**
+
+- **path:** `/api/health` — same endpoint used for readiness.
+- **initialDelaySeconds: 15** — wait 15 seconds before the first liveness check (longer than readiness to avoid false positives during startup).
+- **periodSeconds: 10** — probe every 10 seconds.
+
+**Result:**
+
+- The livenessProbe ensures the API container is restarted if the health endpoint stops responding (e.g., deadlock, crash).
+- Combined with readinessProbe, Kubernetes maintains high availability by detecting and recovering from unhealthy states.
+
+---
+
+#### kubectl describe pod output (API)
+
+```bash
+kubectl describe pod -n devsecops-portfolio -l app=api
+```
+
+**Output (excerpt):**
+
+```
+Name:             api-55fbd894fb-rml4d
+Namespace:        devsecops-portfolio
+Priority:         0
+Service Account:  default
+Node:             ubuntu/192.168.122.115
+Start Time:       Sat, 12 Dec 2026 18:35:01 +0100
+Labels:           app=api
+                  pod-template-hash=55fbd894fb
+                  project=devsecops-portfolio
+                  tier=backend
+Annotations:      <none>
+Status:           Running
+IP:               10.42.0.40
+IPs:
+  IP:           10.42.0.40
+Controlled By:  ReplicaSet/api-55fbd894fb
+Containers:
+  api:
+    Container ID:   containerd://2b768e9fbca6ee2a114aa19e24340adc334cbf6c58648362676c0d6e82c66ea8
+    Image:          sen5e1/devsecops-portfolio-api:latest
+    Image ID:       docker.io/sen5e1/devsecops-portfolio-api@sha256:d286504cd19ef9499c5de6b02809504f1ed0360533cfd7a2d2e4d1de92483221
+    Port:           4000/TCP
+    Host Port:      0/TCP
+    State:          Running
+      Started:      Sat, 12 Dec 2026 18:35:03 +0100
+    Ready:          True
+    Restart Count:  0
+    Limits:
+      cpu:     500m
+      memory:  512Mi
+    Requests:
+      cpu:      100m
+      memory:   128Mi
+    Liveness:   http-get http://:4000/api/health delay=20s timeout=3s period=10s #1 #3
+    Readiness:  http-get http://:4000/api/health delay=10s timeout=3s period=5s #1 #3
+    Startup:    http-get http://:4000/api/health delay=0s timeout=1s period=5s #1 #12
+    Environment Variables from:
+      api-config       ConfigMap  Optional: false
+      api-secret       Secret     Optional: false
+      postgres-secret  Secret     Optional: false
+    Environment:       <none>
+    Mounts:
+      /var/run/secrets/kubernetes.io/serviceaccount from kube-api-access-h8skn (ro)
+Conditions:
+  Type                        Status
+  PodReadyToStartContainers   True 
+  Initialized                 True 
+  Ready                       True 
+  ContainersReady             True 
+  PodScheduled                True 
+```
+
+**Result:**
+
+- Liveness probe: `http-get http://:4000/api/health delay=20s period=10s` ✅
+- Readiness probe: `http-get http://:4000/api/health delay=10s period=5s` ✅
+- Startup probe: Kubernetes also added a startup probe automatically to avoid liveness killing slow-starting containers.
+- Pod status: `Running`, `Ready: True` — probes are passing.
+
+---
+
+### 159. Ajouter les ressources requests et limits pour le frontend et l'API
+
+**Objective:** Configure CPU and memory resource **requests** (guaranteed allocation) and **limits** (maximum usage) to ensure stable performance, enable proper scheduling, and prevent resource starvation.
+
+#### API Deployment — `k8s/api-deployment.yaml`
+
+```yaml
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+```
+
+#### Frontend Deployment — `k8s/frontend-deployment.yaml`
+
+```yaml
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+```
+
+**Configuration:**
+
+- **requests.cpu: 100m** — minimum 0.1 CPU core reserved.
+- **requests.memory: 128Mi** — minimum 128 MiB RAM reserved.
+- **limits.cpu: 500m** — maximum 0.5 CPU core allowed (throttled if exceeded).
+- **limits.memory: 512Mi** — maximum 512 MiB RAM allowed (OOMKilled if exceeded).
+
+**Result:**
+
+- Kubernetes scheduler uses `requests` to place pods on nodes with sufficient capacity.
+- `limits` prevent runaway resource usage that could impact other workloads.
+- Both API and frontend containers have guaranteed and bounded resource allocation.
+
+---
+
+#### kubectl describe pod output (Frontend)
+
+```bash
+kubectl describe pod -n devsecops-portfolio -l app=frontend
+```
+
+**Output (excerpt):**
+
+```
+Name:             frontend-5c497f49fb-88szr
+Namespace:        devsecops-portfolio
+Priority:         0
+Service Account:  default
+Node:             ubuntu/192.168.122.115
+Start Time:       Sat, 12 Dec 2026 18:35:18 +0100
+Labels:           app=frontend
+                  pod-template-hash=5c497f49fb
+                  project=devsecops-portfolio
+                  tier=frontend
+Annotations:      <none>
+Status:           Running
+IP:               10.42.0.43
+IPs:
+  IP:           10.42.0.43
+Controlled By:  ReplicaSet/frontend-5c497f49fb
+Containers:
+  frontend:
+    Container ID:   containerd://66a31d0027966483ca4dab26ebba8ca1fde330ce105e47399b6abb013b5cafbd
+    Image:          sen5e1/devsecops-portfolio-frontend:latest
+    Image ID:       docker.io/sen5e1/devsecops-portfolio-frontend@sha256:6ec5f16675c3b9a3ab43ca87742f82d988fccfbf2a6c0eb52a785d2a1c92864f
+    Port:           3000/TCP
+    Host Port:      0/TCP
+    State:          Running
+      Started:      Sat, 12 Dec 2026 18:35:20 +0100
+    Ready:          True
+    Restart Count:  0
+    Limits:
+      cpu:     500m
+      memory:  512Mi
+    Requests:
+      cpu:      100m
+      memory:   128Mi
+    Liveness:   http-get http://:3000/ delay=20s timeout=3s period=10s #1 #3
+    Readiness:  http-get http://:3000/ delay=10s timeout=3s period=5s #1 #3
+    Startup:    http-get http://:3000/ delay=0s timeout=1s period=5s #1 #12
+    Environment Variables from:
+      frontend-config  ConfigMap  Optional: false
+    Environment:       <none>
+    Mounts:
+      /var/run/secrets/kubernetes.io/serviceaccount from kube-api-access-7xcp8 (ro)
+Conditions:
+  Type                        Status
+  PodReadyToStartContainers   True 
+  Initialized                 True 
+  Ready                       True 
+  ContainersReady             True 
+  PodScheduled                True 
+```
+
+**Result:**
+
+- Requests: `cpu: 100m`, `memory: 128Mi` ✅
+- Limits: `cpu: 500m`, `memory: 512Mi` ✅
+- Both frontend and API pods have resource boundaries configured.
+- QoS Class: `Burstable` (requests < limits) — appropriate for typical web services.
+
+---
+
+### 160. Ajouter un HorizontalPodAutoscaler pour l'API
+
+**Objective:** Automatically scale the number of API pod replicas based on CPU and memory utilization to handle variable traffic loads while maintaining performance and resource efficiency.
+
+#### HPA Manifest — `k8s/hpa.yaml`
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-hpa
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+        - type: Pods
+          value: 2
+          periodSeconds: 30
+      selectPolicy: Max
+```
+
+**Configuration:**
+
+- **Target:** `api` Deployment.
+- **Replicas:** min 2, max 10.
+- **Metrics:** Scale when average CPU exceeds 70% or memory exceeds 80%.
+- **Behavior:** Fast scale-up (immediate, up to 100% or +2 pods), gradual scale-down (after 5 min stabilization, max 50% reduction per minute).
+
+#### Apply HPA
+
+```bash
+kubectl apply -f k8s/hpa.yaml
+```
+
+**Output:**
+
+```
+horizontalpodautoscaler.autoscaling/api-hpa configured
+```
+
+---
+
+#### kubectl get hpa output
+
+```bash
+kubectl get hpa -n devsecops-portfolio
+```
+
+**Output:**
+
+```
+NAME      REFERENCE        TARGETS                        MINPODS   MAXPODS   REPLICAS   AGE
+api-hpa   Deployment/api   cpu: 1%/70%, memory: 30%/80%   2         10        2          25m
+```
+
+**Result:**
+
+- HPA is active and monitoring the `api` Deployment.
+- Current metrics: CPU at 1% (target 70%), memory at 30% (target 80%).
+- Current replicas: 2 (at minimum) — no scaling action needed.
+- HPA will automatically scale up when load increases above the thresholds and scale down when load decreases.
+- K3s includes metrics-server by default, enabling HPA without additional components.
