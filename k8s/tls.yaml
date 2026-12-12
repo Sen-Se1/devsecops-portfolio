@@ -1,0 +1,52 @@
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-issuer
+spec:
+  selfSigned: {}
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: portfolio-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: portfolio-local-ca
+  secretName: portfolio-ca-secret
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: portfolio-ca-issuer
+spec:
+  ca:
+    secretName: portfolio-ca-secret
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: portfolio-tls
+  namespace: devsecops-portfolio
+spec:
+  secretName: portfolio-tls-secret
+  duration: 8760h       
+  renewBefore: 720h     
+  commonName: portfolio.local
+  dnsNames:
+    - portfolio.local
+  issuerRef:
+    name: portfolio-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io

@@ -1078,3 +1078,158 @@ kubectl get ingress -n devsecops-portfolio
 - `curl http://portfolio.local/api/health` → `{"status":"ok","message":"API is running"}`.
 - `curl http://portfolio.local/api/projects` → full project list from the Express API.
 - The Ingress address `192.168.122.115` matches the K3s node IP where Traefik's `LoadBalancer` Service is bound.
+
+---
+
+## XXIX. HTTPS et certificats
+
+### 153. Installer cert-manager
+
+**Objective:** Deploy cert-manager v1.21.3 in the cluster to automate TLS certificate lifecycle (issuance, renewal, rotation).
+
+```bash
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+```
+
+All three components reach `Running`:
+
+```text
+NAME                                      READY   STATUS    RESTARTS   AGE
+cert-manager-64497b768f-xd97c             1/1     Running   0          55s
+cert-manager-cainjector-b7d8cdb95-lw2bz   1/1     Running   0          55s
+cert-manager-webhook-58fc97f776-j8vzl     1/1     Running   0          55s
+```
+
+---
+
+### 154. Créer un Issuer CA local et le certificat TLS
+
+**Objective:** Bootstrap a local CA using a self-signed ClusterIssuer, then issue a one-year TLS certificate for `portfolio.local` signed by that CA.
+
+#### Manifest — `k8s/tls.yaml`
+
+```yaml
+---
+# 1 — Self-signed bootstrap issuer
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-issuer
+spec:
+  selfSigned: {}
+
+---
+# 2 — Local CA certificate
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: portfolio-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: portfolio-local-ca
+  secretName: portfolio-ca-secret
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-issuer
+    kind: ClusterIssuer
+
+---
+# 3 — CA-backed ClusterIssuer
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: portfolio-ca-issuer
+spec:
+  ca:
+    secretName: portfolio-ca-secret
+
+---
+# 4 — TLS certificate for portfolio.local
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: portfolio-tls
+  namespace: devsecops-portfolio
+spec:
+  secretName: portfolio-tls-secret
+  duration: 8760h       # 1 year
+  renewBefore: 720h     # renew 30 days before expiry
+  commonName: portfolio.local
+  dnsNames:
+    - portfolio.local
+  issuerRef:
+    name: portfolio-ca-issuer
+    kind: ClusterIssuer
+```
+
+```bash
+kubectl apply -f k8s/tls.yaml
+```
+
+#### `kubectl get certificate -A`
+
+```text
+NAMESPACE             NAME            READY   SECRET                 ISSUER                AGE
+cert-manager          portfolio-ca    True    portfolio-ca-secret    selfsigned-issuer     30s
+devsecops-portfolio   portfolio-tls   True    portfolio-tls-secret   portfolio-ca-issuer   30s
+```
+
+---
+
+### 155. Passer l'Ingress en HTTPS
+
+**Objective:** Update the Ingress to terminate TLS with the cert-manager-issued certificate, making `https://portfolio.local` the entry point for both the frontend and the API.
+
+#### Updated manifest — `k8s/ingress.yaml`
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: portfolio-ingress
+  namespace: devsecops-portfolio
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - portfolio.local
+      secretName: portfolio-tls-secret
+  rules:
+    - host: portfolio.local
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 4000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80
+```
+
+#### Result
+
+![cert-manager install, certificate issuance, HTTPS curl tests](images/81-k8s-https-cert-manager.png)
+![cert-manager install, certificate issuance, HTTPS curl tests](images/82-interface-https.png)
+
+**Result:**
+
+- cert-manager issued two certificates: `portfolio-ca` (CA) in `cert-manager` namespace, and `portfolio-tls` (leaf) in `devsecops-portfolio` — both `READY=True`.
+- TLS certificate details: `subject=CN=portfolio.local`, `issuer=CN=portfolio-local-ca`, valid Dec 2026 → Dec 2027.
+- Ingress now listens on ports `80, 443` — Traefik terminates TLS using `portfolio-tls-secret`.
+- `curl -sk https://portfolio.local` → `200`.
+- `curl -sk https://portfolio.local/api/health` → `{"status":"ok","message":"API is running"}`.
+- Both routes fully functional over HTTPS from the physical machine.
