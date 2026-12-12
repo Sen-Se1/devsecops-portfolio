@@ -2959,3 +2959,241 @@ The `TOTAL-VIOLATIONS: 4` count comes from the **background audit**: Gatekeeper 
 **Gatekeeper** is the better choice when policy logic is complex — for example, cross-referencing two resource types, enforcing label taxonomy rules, or when the team already uses OPA for other systems (Terraform, microservice authz) and wants a single policy language across the stack. The two-object model and Rego syntax have a higher upfront cost but offer more power for non-trivial rules.
 
 For this portfolio, Kyverno covers all required policies (172–176) with less operational overhead. Gatekeeper's `disallow-latest-tag` rewrite demonstrates that both engines enforce the same semantics — the choice is an engineering trade-off, not a correctness question.
+
+---
+
+## XXXI. Gestion avancée des secrets
+
+### 178. Installer HashiCorp Vault
+
+**Objective:** Deploy Vault inside the cluster as a secrets backend. Use dev mode for the lab (auto-unsealed, in-memory) with a fixed root token, so the focus stays on the secret management workflow rather than the operational unsealing ceremony.
+
+#### Add Helm repo and install
+
+```bash
+helm repo add hashicorp https://helm.releases.hashicorp.com
+helm repo update hashicorp
+```
+
+Helm values — `k8s/vault-install-values.yaml`:
+
+```yaml
+server:
+  dev:
+    enabled: true
+    devRootToken: root     # fixed root token for the lab
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+injector:
+  enabled: false   # Vault Agent Injector not used — direct Kubernetes auth
+
+ui:
+  enabled: true
+```
+
+```bash
+helm install vault hashicorp/vault \
+  --namespace vault \
+  --create-namespace \
+  --version 0.28.1 \
+  -f k8s/vault-install-values.yaml
+```
+
+#### Verify
+
+```bash
+kubectl get pods -n vault
+```
+
+```
+NAME      READY   STATUS    RESTARTS   AGE
+vault-0   1/1     Running   0          11m
+```
+
+```bash
+kubectl exec -n vault vault-0 -- vault status
+```
+
+```
+Seal Type       shamir
+Initialized     true
+Sealed          false
+Total Shares    1
+Threshold       1
+Version         1.17.2
+Storage Type    inmem
+HA Enabled      false
+```
+
+Vault is initialized, unsealed, and ready. Dev mode starts with a single unseal key and a root token — the same token is reused on every restart, which is acceptable for a lab cluster.
+
+#### Kubernetes auth method
+
+Vault's Kubernetes auth method lets pods authenticate using their ServiceAccount JWT token — no static credentials needed.
+
+```bash
+# Enable Kubernetes auth
+kubectl exec -n vault vault-0 -- vault auth enable kubernetes
+
+# Point Vault at the cluster API server
+kubectl exec -n vault vault-0 -- vault write auth/kubernetes/config \
+  kubernetes_host="https://kubernetes.default.svc.cluster.local:443"
+```
+
+```bash
+kubectl exec -n vault vault-0 -- vault auth list
+```
+
+```
+Path           Type          Description
+----           ----          -----------
+kubernetes/    kubernetes    Kubernetes service account auth
+token/         token         Token-based credentials
+```
+
+---
+
+### 179. Stocker un secret de l'API dans Vault
+
+**Objective:** Store the API's sensitive credentials in Vault under a structured path, define a least-privilege policy granting the API service account read-only access, and bind the policy to `portfolio-sa` via a Kubernetes auth role. Verify the full flow: SA JWT → Vault token → secret retrieval.
+
+#### Configuration script — `k8s/vault-config.sh`
+
+The full idempotent script is at `k8s/vault-config.sh`. Key steps:
+
+**Step 1 — Store API credentials**
+
+```bash
+vault kv put secret/devsecops-portfolio/api \
+  NODE_ENV="production" \
+  AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE" \
+  AWS_SECRET_ACCESS_KEY="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+```
+
+**Step 2 — Store PostgreSQL credentials**
+
+```bash
+vault kv put secret/devsecops-portfolio/postgres \
+  POSTGRES_USER="portfolio" \
+  POSTGRES_PASSWORD="portfolio_pass" \
+  POSTGRES_DB="portfolio" \
+  DATABASE_URL="postgresql://portfolio:portfolio_pass@postgres:5432/portfolio"
+```
+
+**Step 3 — Least-privilege policy**
+
+```bash
+vault policy write devsecops-portfolio-api - <<'POLICY'
+path "secret/data/devsecops-portfolio/api" {
+  capabilities = ["read"]
+}
+path "secret/data/devsecops-portfolio/postgres" {
+  capabilities = ["read"]
+}
+path "secret/metadata/devsecops-portfolio/*" {
+  capabilities = ["list"]
+}
+POLICY
+```
+
+**Step 4 — Kubernetes role binding**
+
+```bash
+vault write auth/kubernetes/role/devsecops-portfolio-api \
+  bound_service_account_names="portfolio-sa" \
+  bound_service_account_namespaces="devsecops-portfolio" \
+  policies="devsecops-portfolio-api" \
+  ttl="1h"
+```
+
+---
+
+#### Verification
+
+**Secret stored and readable:**
+
+```bash
+kubectl exec -n vault vault-0 -- vault kv get secret/devsecops-portfolio/api
+```
+
+```
+=========== Secret Path ===========
+secret/data/devsecops-portfolio/api
+
+======= Metadata =======
+Key              Value
+created_time     2026-12-12T21:42:16Z
+version          2
+
+============ Data ============
+Key                      Value
+---                      -----
+AWS_ACCESS_KEY_ID        AKIAIOSFODNN7EXAMPLE
+AWS_SECRET_ACCESS_KEY    wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+NODE_ENV                 production
+```
+
+**Policy bound to ServiceAccount:**
+
+```bash
+kubectl exec -n vault vault-0 -- vault read auth/kubernetes/role/devsecops-portfolio-api
+```
+
+```
+bound_service_account_names       [portfolio-sa]
+bound_service_account_namespaces  [devsecops-portfolio]
+policies                          [devsecops-portfolio-api]
+token_ttl                         1h
+```
+
+**End-to-end authentication test from inside the cluster:**
+
+A pod using `vault-test-sa` (bound to the same policy) performs the complete auth flow:
+
+```
+Step 1: POST /v1/auth/kubernetes/login  (SA JWT → Vault token)
+Step 2: GET  /v1/secret/data/devsecops-portfolio/api  (Vault token → secret)
+Step 3: GET  /v1/secret/data/devsecops-portfolio/postgres
+```
+
+**Output:**
+
+```
+=== Step 1: Authenticate with Vault using Kubernetes auth ===
+"client_token":"<vault-token-redacted>"
+
+=== Step 2: Read API secret from Vault ===
+  AWS_ACCESS_KEY_ID     = AKIA****MPLE
+  AWS_SECRET_ACCESS_KEY = wJal****EKEY
+  NODE_ENV              = prod****tion
+
+=== Step 3: Read PostgreSQL secret from Vault ===
+  POSTGRES_USER         = port****lio
+  POSTGRES_PASSWORD     = port****ass
+  DATABASE_URL          = post****lio
+```
+
+**Result:**
+
+- Vault runs in the `vault` namespace, unsealed, with a KV-v2 engine at `secret/`.
+- API credentials are stored at `secret/devsecops-portfolio/api`, PostgreSQL credentials at `secret/devsecops-portfolio/postgres`.
+- The `devsecops-portfolio-api` policy grants `read` on both secret paths and `list` on the namespace — nothing more.
+- The Kubernetes auth role binds that policy exclusively to `portfolio-sa` in `devsecops-portfolio` with a 1-hour token TTL.
+- A pod inside the cluster can exchange its SA JWT for a short-lived Vault token and read its own secrets — no static credentials are ever stored in a Kubernetes Secret or ConfigMap.
+
+**Comparison with Kubernetes Secrets:**
+
+| | Kubernetes Secret | Vault |
+|---|---|---|
+| Storage | etcd (base64, optionally encrypted) | Vault backend (AES-256 at rest) |
+| Access control | RBAC on the Secret object | Fine-grained policy per path and operation |
+| Rotation | Manual re-apply | Dynamic secrets or versioned KV with lease |
+| Audit log | Kubernetes audit log | Vault audit device (file, syslog, socket) |
+| Leasing / TTL | None | Per-token and per-secret TTL |
+| Cross-cluster | Not natively | Single Vault cluster serves multiple k8s clusters |
