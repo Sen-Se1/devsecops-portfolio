@@ -869,3 +869,141 @@ envFrom:
 - Values are base64-encoded in etcd — `describe` only shows byte counts, never the raw value.
 - The API Deployment rolled out with new pods reading both the ConfigMap and the Secret via `envFrom`.
 - The Secret was created imperatively — no sensitive value ever appears in a committed YAML file.
+
+---
+
+### 150. Déployer PostgreSQL avec un PersistentVolumeClaim
+
+**Objective:** Deploy PostgreSQL 16 in the `devsecops-portfolio` namespace backed by a `PersistentVolumeClaim`, prove that data survives pod deletion, and expose the database only via a **headless** Service (no virtual IP, unreachable from outside the cluster).
+
+#### Manifest — `k8s/postgres.yaml`
+
+```yaml
+# 1 — Secret
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: devsecops-portfolio
+type: Opaque
+stringData:
+  POSTGRES_DB: portfolio
+  POSTGRES_USER: portfolio
+  POSTGRES_PASSWORD: portfolio_pass
+  DATABASE_URL: "postgresql://portfolio:portfolio_pass@postgres:5432/portfolio"
+
+---
+# 2 — PersistentVolumeClaim
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  namespace: devsecops-portfolio
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# 3 — Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: devsecops-portfolio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  strategy:
+    type: Recreate        # ensures old pod is gone before new one mounts the PVC
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          envFrom:
+            - secretRef:
+                name: postgres-secret
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "portfolio", "-d", "portfolio"]
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: postgres-pvc
+
+---
+# 4 — Headless Service (clusterIP: None)
+# DNS resolves directly to the pod IP — no virtual IP, not reachable from outside
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: devsecops-portfolio
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+```
+
+#### Apply
+
+```bash
+kubectl apply -f k8s/postgres.yaml
+```
+
+#### `kubectl get pvc`
+
+```text
+NAME           STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS
+postgres-pvc   Bound    pvc-ad048f10-83bb-4be5-936a-1b83305e499a   1Gi        RWO            local-path
+```
+
+#### `kubectl get svc`
+
+```text
+NAME       TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)    AGE
+api        ClusterIP   10.43.48.89  <none>        4000/TCP   7h38m
+frontend   ClusterIP   10.43.195.15 <none>        80/TCP     7h38m
+postgres   ClusterIP   None         <none>        5432/TCP   5s
+```
+
+`CLUSTER-IP: None` confirms the headless Service — DNS resolves directly to the pod IP (`10.42.0.36`), no virtual IP is allocated.
+
+#### Persistence test — data survives pod deletion
+
+```bash
+# 1 — Insert a row in the original pod
+kubectl exec postgres-785bc87c74-hfn8b -n devsecops-portfolio -- \
+  psql -U portfolio -d portfolio \
+  -c "INSERT INTO persistence_test (msg) VALUES ('data survives pod deletion - K8s PVC test');"
+# INSERT 0 1
+
+# 2 — Delete the pod (Deployment recreates it on the same PVC)
+kubectl delete pod postgres-785bc87c74-hfn8b -n devsecops-portfolio
+# pod deleted → new pod: postgres-785bc87c74-m7lqz
+
+# 3 — Query the new pod
+kubectl exec postgres-785bc87c74-m7lqz -n devsecops-portfolio -- \
+  psql -U portfolio -d portfolio -c "SELECT * FROM persistence_test;"
+#  id |                    msg                    |          created_at
+# ----+-------------------------------------------+-------------------------------
+#   1 | data survives pod deletion - K8s PVC test | 2026-12-12 17:01:49.561736+00
+```
+
+**Result:**
+
+- PVC `postgres-pvc` is `Bound` to a `1Gi` `local-path` volume — data is stored on the K3s node.
+- The headless Service (`clusterIP: None`) makes PostgreSQL reachable only within the cluster at `postgres.devsecops-portfolio.svc.cluster.local` — no external IP, no NodePort.
+- After deleting the pod and waiting for the Deployment to recreate it, the row inserted in the original pod was still present in the new pod — persistence confirmed.
+- The API Deployment now also references `postgres-secret` to inject `DATABASE_URL` via `envFrom`.

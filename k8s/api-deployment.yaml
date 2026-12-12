@@ -31,6 +31,8 @@ spec:
                 name: api-config
             - secretRef:
                 name: api-secret
+            - secretRef:
+                name: postgres-secret
           resources:
             requests:
               cpu: "100m"
