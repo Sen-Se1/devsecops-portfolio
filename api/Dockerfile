@@ -1,4 +1,4 @@
-FROM node:22-alpine AS deps
+FROM --platform=$BUILDPLATFORM node:22-alpine AS deps
 
 WORKDIR /app
 
@@ -6,7 +6,7 @@ COPY package*.json ./
 
 RUN npm ci --include=dev
 
-FROM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -19,7 +19,7 @@ COPY prisma.config.ts ./
 RUN DATABASE_URL="postgresql://user:password@localhost:5432/db" \
     npx prisma generate
 
-FROM node:22-alpine AS production-deps
+FROM --platform=$BUILDPLATFORM node:22-alpine AS production-deps
 
 WORKDIR /app
 
