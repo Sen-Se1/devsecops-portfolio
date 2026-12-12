@@ -29,6 +29,8 @@ spec:
           envFrom:
             - configMapRef:
                 name: api-config
+            - secretRef:
+                name: api-secret
           resources:
             requests:
               cpu: "100m"

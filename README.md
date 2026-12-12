@@ -821,3 +821,51 @@ kubectl apply -f k8s/api-deployment.yaml
 - `api-config` holds 2 keys: `API_PORT`, `NODE_ENV`.
 - Both Deployments rolled out successfully — all 4 pods `Running` with `1/1` ready.
 - Config is now managed in one place: changing a value in the ConfigMap and restarting the pods is enough — no Deployment manifest edit required.
+
+---
+
+### 148. Créer un Secret Kubernetes pour les valeurs sensibles de l'API
+
+**Objective:** Store the API's sensitive AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) in a Kubernetes `Secret` so they are never hardcoded in manifests or ConfigMaps, and mount them into the API pods via `envFrom`.
+
+#### Why these values
+
+The API's `src/config/floci.js` reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` at runtime to authenticate against S3 / SQS (Floci). They are the only credentials in the codebase and must stay out of version control.
+
+#### Commands
+
+```bash
+# Create the Secret imperatively — values never written to a YAML file
+kubectl create secret generic api-secret \
+    --namespace devsecops-portfolio \
+    --from-literal=AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE \
+    --from-literal=AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+
+# Verify — values are shown as byte counts, never plain text
+kubectl get secret -n devsecops-portfolio
+kubectl describe secret api-secret -n devsecops-portfolio
+
+# Confirm base64 encoding in etcd
+kubectl get secret api-secret -n devsecops-portfolio -o jsonpath='{.data}'
+```
+
+#### API Deployment updated — `secretRef` added alongside `configMapRef`
+
+```yaml
+envFrom:
+  - configMapRef:
+      name: api-config
+  - secretRef:
+      name: api-secret
+```
+
+#### Result
+
+![kubectl create secret, describe, jsonpath and pods](images/77-k8s-secret.png)
+
+**Result:**
+
+- `api-secret` of type `Opaque` holds 2 keys: `AWS_ACCESS_KEY_ID` (20 bytes) and `AWS_SECRET_ACCESS_KEY` (40 bytes).
+- Values are base64-encoded in etcd — `describe` only shows byte counts, never the raw value.
+- The API Deployment rolled out with new pods reading both the ConfigMap and the Secret via `envFrom`.
+- The Secret was created imperatively — no sensitive value ever appears in a committed YAML file.
