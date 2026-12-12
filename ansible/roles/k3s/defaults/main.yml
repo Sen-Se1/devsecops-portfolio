@@ -1,0 +1,17 @@
+---
+# K3s version to install — leave empty to get the current stable release
+k3s_version: ""
+
+# Extra flags passed to the K3s installer script
+# --write-kubeconfig-mode 644 makes k3s.yaml readable by all users
+k3s_install_flags: "--write-kubeconfig-mode 644"
+
+# Path where kubectl config will be written
+k3s_kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+
+# Whether to wait for the node to become Ready after install
+k3s_wait_for_ready: true
+k3s_ready_timeout: 120   # seconds
+
+# K3s systemd service name
+k3s_service_name: k3s

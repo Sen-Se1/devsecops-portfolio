@@ -438,3 +438,195 @@ kubectl exec frontend-55dcf64967-fg24j -- wget -qO- http://api:4000/api/projects
 - Kubernetes DNS resolves `api` to the ClusterIP `10.43.48.89`, which load-balances across the two API pods.
 - All four endpoints (`/api/health`, `/api/profile`, `/api/skills`, `/api/projects`) return data successfully from inside the frontend pod.
 - The frontend rollout replaced pods transparently with zero downtime thanks to the rolling update strategy.
+
+---
+
+## XXVII. Kubernetes avec Ansible
+
+### 144. Créer un rôle Ansible pour installer K3s automatiquement
+
+**Objective:** Write a reusable Ansible role that installs K3s on any Ubuntu VM, waits for the node to become `Ready`, and copies the kubeconfig for the target user.
+
+#### Role structure — `ansible/roles/k3s/`
+
+```
+ansible/roles/k3s/
+├── defaults/
+│   └── main.yml        # overridable defaults (version, timeout, paths)
+├── handlers/
+│   └── main.yml        # restart / enable k3s service
+├── meta/
+│   └── main.yml        # role metadata
+├── tasks/
+│   └── main.yml        # main task list
+└── vars/
+    └── main.yml        # fixed internal variables
+```
+
+#### `defaults/main.yml`
+
+```yaml
+---
+# K3s version to install — leave empty to get the current stable release
+k3s_version: ""
+# Extra flags passed to the K3s installer script
+# --write-kubeconfig-mode 644 makes k3s.yaml readable by all users
+k3s_install_flags: "--write-kubeconfig-mode 644"
+k3s_kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+k3s_wait_for_ready: true
+k3s_ready_timeout: 120
+k3s_service_name: k3s
+```
+
+#### `vars/main.yml`
+
+```yaml
+---
+k3s_install_script_url: "https://get.k3s.io"
+k3s_bin_path: /usr/local/bin/k3s
+k3s_config_dir: /etc/rancher/k3s
+```
+
+#### `handlers/main.yml`
+
+```yaml
+---
+- name: Restart k3s
+  ansible.builtin.systemd:
+    name: "{{ k3s_service_name }}"
+    state: restarted
+    daemon_reload: true
+
+- name: Enable k3s
+  ansible.builtin.systemd:
+    name: "{{ k3s_service_name }}"
+    enabled: true
+```
+
+#### `tasks/main.yml`
+
+```yaml
+---
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check if K3s is already installed
+  ansible.builtin.stat:
+    path: "{{ k3s_bin_path }}"
+  register: k3s_binary
+
+- name: Download the K3s install script
+  ansible.builtin.get_url:
+    url: "{{ k3s_install_script_url }}"
+    dest: /tmp/k3s-install.sh
+    mode: "0700"
+    force: true
+  when: not k3s_binary.stat.exists
+
+- name: Install K3s via the official script
+  ansible.builtin.command:
+    argv:
+      - /tmp/k3s-install.sh
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"
+    INSTALL_K3S_EXEC: "{{ k3s_install_flags }}"
+  when: not k3s_binary.stat.exists
+  changed_when: true
+  notify:
+    - Enable k3s
+
+- name: Ensure K3s service is enabled and running
+  ansible.builtin.systemd:
+    name: "{{ k3s_service_name }}"
+    enabled: true
+    state: started
+
+- name: Fix kubeconfig file permissions (readable by all users)
+  ansible.builtin.file:
+    path: "{{ k3s_kubeconfig_path }}"
+    mode: "0644"
+
+- name: Wait for K3s node to become Ready
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - get
+      - nodes
+      - --no-headers
+  register: k3s_nodes
+  retries: "{{ (k3s_ready_timeout / 5) | int }}"
+  delay: 5
+  until: "'Ready' in k3s_nodes.stdout"
+  when: k3s_wait_for_ready
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig_path }}"
+
+- name: Create .kube directory for the remote user
+  ansible.builtin.file:
+    path: "/home/{{ ansible_user }}/.kube"
+    state: directory
+    mode: "0700"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+
+- name: Copy kubeconfig to remote user home
+  ansible.builtin.copy:
+    src: "{{ k3s_kubeconfig_path }}"
+    dest: "/home/{{ ansible_user }}/.kube/config"
+    remote_src: true
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0600"
+
+- name: Verify cluster is reachable
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - get
+      - nodes
+  register: k3s_node_status
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig_path }}"
+
+- name: Display cluster node status
+  ansible.builtin.debug:
+    msg: "{{ k3s_node_status.stdout_lines }}"
+```
+
+#### Playbook — `ansible/playbooks/install-k3s.yml`
+
+```yaml
+---
+- name: Install K3s on portfolio server
+  hosts: portfolio_servers
+  become: true
+  gather_facts: true
+  roles:
+    - role: k3s
+```
+
+#### Run
+
+```bash
+cd ansible/
+ansible-playbook playbooks/install-k3s.yml
+```
+
+#### Result
+
+![Ansible K3s role execution and kubectl get nodes](images/73-ansible-k3s-install.png)
+
+**Result:**
+
+- The role installs K3s idempotently — it skips the install step if `/usr/local/bin/k3s` already exists.
+- After install, the role polls until the node reports `Ready`, then copies the kubeconfig to `~/.kube/config`.
+- The node `ubuntu` is `Ready` with role `control-plane` running K3s `v1.37.3+k3s1`.
+- Play recap: `ok=12  changed=3  unreachable=0  failed=0`.
