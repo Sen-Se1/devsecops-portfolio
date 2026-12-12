@@ -1,0 +1,77 @@
+---
+- name: Create the APT keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Download the official Docker GPG key
+  ansible.builtin.get_url:
+    url: "{{ docker_gpg_url }}"
+    dest: "{{ docker_gpg_dest }}"
+    mode: "0644"
+    force: true
+
+- name: Detect the Ubuntu codename
+  ansible.builtin.command:
+    argv:
+      - bash
+      - -c
+      - 'source /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}"'
+  register: ubuntu_codename
+  changed_when: false
+
+- name: Detect the system architecture
+  ansible.builtin.command:
+    argv:
+      - dpkg
+      - --print-architecture
+  register: system_architecture
+  changed_when: false
+
+- name: Add the official Docker repository
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch={{ system_architecture.stdout }}
+      signed-by={{ docker_gpg_dest }}]
+      https://download.docker.com/linux/ubuntu
+      {{ ubuntu_codename.stdout }} stable
+    filename: docker
+    state: present
+    update_cache: true
+
+- name: Install Docker Engine and Docker Compose
+  ansible.builtin.apt:
+    name: "{{ docker_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Enable and start Docker
+  ansible.builtin.systemd:
+    name: "{{ docker_service_name }}"
+    enabled: true
+    state: started
+
+- name: Verify the Docker version
+  ansible.builtin.command:
+    argv:
+      - docker
+      - --version
+  register: docker_version
+  changed_when: false
+
+- name: Verify the Docker Compose version
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - version
+  register: compose_version
+  changed_when: false
+
+- name: Display the installed versions
+  ansible.builtin.debug:
+    msg:
+      - "{{ docker_version.stdout }}"
+      - "{{ compose_version.stdout }}"

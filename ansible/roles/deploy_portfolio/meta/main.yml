@@ -1,0 +1,14 @@
+---
+galaxy_info:
+  role_name: deploy_portfolio
+  author: sense1
+  description: Clone and deploy the DevSecOps Portfolio with Docker Compose
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+dependencies:
+  - role: docker

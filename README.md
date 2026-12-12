@@ -630,3 +630,115 @@ ansible-playbook playbooks/install-k3s.yml
 - After install, the role polls until the node reports `Ready`, then copies the kubeconfig to `~/.kube/config`.
 - The node `ubuntu` is `Ready` with role `control-plane` running K3s `v1.37.3+k3s1`.
 - Play recap: `ok=12  changed=3  unreachable=0  failed=0`.
+
+---
+
+### 145. Automatiser la création d'une VM avec Vagrant + Ansible
+
+**Objective:** Fully automate the provisioning of a VM with the complete stack — Ubuntu → SSH hardening → Docker → K3s — using a single `vagrant up` command backed by Ansible.
+
+#### Architecture
+
+![Vagrant + Ansible automated provisioning stack diagram](images/74-vagrant-ansible-k3s-diagram.png)
+
+#### Files
+
+| File | Role |
+|---|---|
+| `Vagrantfile` | Defines the VM (box, resources, network, provisioners) |
+| `ansible/playbooks/provision-vm.yml` | 3-play playbook: system baseline, Docker, K3s |
+| `ansible/roles/k3s/` | Reusable K3s role (idempotent install + kubeconfig) |
+| `ansible/ansible.cfg` | Sets `roles_path = ./roles` so Vagrant finds the role |
+
+#### `Vagrantfile`
+
+```ruby
+Vagrant.configure("2") do |config|
+  config.vm.box      = "generic/ubuntu2204"
+  config.vm.hostname = "devsecops-node"
+
+  config.vm.network "private_network", ip: "192.168.56.10"
+  config.vm.network "forwarded_port",  guest: 3000, host: 3000
+  config.vm.network "forwarded_port",  guest: 4000, host: 4000
+
+  config.vm.provider "libvirt" do |v|
+    v.memory = 4096
+    v.cpus   = 2
+  end
+
+  # 1 — DNS fix (libvirt guest requires explicit resolver)
+  config.vm.provision "shell", name: "dns-fix", inline: <<-SHELL
+    mkdir -p /etc/systemd/resolved.conf.d
+    cat > /etc/systemd/resolved.conf.d/99-vagrant-dns.conf <<'EOF'
+[Resolve]
+DNS=1.1.1.1 8.8.8.8
+FallbackDNS=9.9.9.9
+Domains=~.
+DNSSEC=no
+EOF
+    systemctl restart systemd-resolved
+    resolvectl flush-caches
+  SHELL
+
+  # 2 — Ansible: Ubuntu baseline > SSH > Docker > K3s
+  config.vm.provision "ansible" do |ansible|
+    ansible.playbook           = "ansible/playbooks/provision-vm.yml"
+    ansible.become             = true
+    ansible.compatibility_mode = "2.0"
+    ansible.config_file        = "ansible/ansible.cfg"
+  end
+end
+```
+
+#### `ansible/playbooks/provision-vm.yml` — 3 plays
+
+```yaml
+# Play 1 — system baseline + SSH hardening
+- name: Bootstrap VM — system update and SSH hardening
+  hosts: all
+  become: true
+  tasks:
+    - name: Update apt cache and upgrade packages
+    - name: Install baseline packages (curl, git, htop…)
+    - name: Harden SSH — disable root login
+    - name: Harden SSH — disable password authentication
+
+# Play 2 — Docker CE
+- name: Install Docker Engine
+  hosts: all
+  become: true
+  tasks:
+    - name: Add Docker GPG key + repository
+    - name: Install docker-ce, docker-compose-plugin
+    - name: Enable and start Docker
+    - name: Add vagrant user to docker group
+
+# Play 3 — K3s (via reusable role)
+- name: Install K3s
+  hosts: all
+  become: true
+  roles:
+    - role: k3s
+```
+
+#### Commands
+
+```bash
+# Boot, provision and verify — all in one command
+cd ~/devsecops-portfolio
+vagrant up
+
+# Verify inside the VM
+vagrant ssh -- docker --version && kubectl get nodes
+```
+
+#### Result
+
+![vagrant up full output — DNS fix, Ansible plays, kubectl get nodes](images/75-vagrant-up-output.png)
+
+**Result:**
+
+- One `vagrant up` boots Ubuntu 22.04, fixes DNS, runs all 3 Ansible plays and exits clean.
+- Play recap: `ok=29  changed=12  unreachable=0  failed=0`.
+- Inside the VM: Docker `29.10.2` and K3s `v1.37.3+k3s1`, node `devsecops-node` in `Ready` state.
+- The setup is fully reproducible — `vagrant destroy && vagrant up` rebuilds the entire stack from scratch.
