@@ -23,7 +23,7 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1001       # nodejs user (gid 1001) created in Dockerfile
+        runAsUser: 1001 
         runAsGroup: 1001
         fsGroup: 1001
         seccompProfile:

@@ -1776,9 +1776,9 @@ spec:
   automountServiceAccountToken: false
   securityContext:
     runAsNonRoot: true        # refuse to start if image runs as root
-    runAsUser: 1000           # UID 1000 inside the container
-    runAsGroup: 1000          # GID 1000
-    fsGroup: 1000             # volumes owned by GID 1000
+    runAsUser: 1001           # UID 1001 — nodejs/nextjs user created in Dockerfile
+    runAsGroup: 1001          # GID 1001
+    fsGroup: 1001             # volumes owned by GID 1001
     seccompProfile:
       type: RuntimeDefault    # apply the container runtime's default seccomp filter
 ```
@@ -1790,7 +1790,7 @@ spec:
           allowPrivilegeEscalation: false   # no sudo, no setuid binaries
           readOnlyRootFilesystem: true      # filesystem is immutable at runtime
           runAsNonRoot: true
-          runAsUser: 1000
+          runAsUser: 1001
           capabilities:
             drop: ["ALL"]                   # drop every Linux capability
 ```
@@ -1800,9 +1800,9 @@ spec:
 | Parameter | Value | Effect |
 |---|---|---|
 | `runAsNonRoot` | `true` | Kubernetes rejects pod if image UID is 0 |
-| `runAsUser` | `1000` | Explicit UID instead of image default |
-| `runAsGroup` | `1000` | Explicit GID |
-| `fsGroup` | `1000` | Mounted volumes are group-writable by GID 1000 |
+| `runAsUser` | `1001` | Matches the `nodejs`/`nextjs` user (UID 1001) created in the Dockerfile |
+| `runAsGroup` | `1001` | Explicit GID |
+| `fsGroup` | `1001` | Mounted volumes are group-writable by GID 1001 |
 | `seccompProfile.type` | `RuntimeDefault` | Syscall filtering via the container runtime |
 | `allowPrivilegeEscalation` | `false` | Cannot gain more privileges than the parent process |
 | `readOnlyRootFilesystem` | `true` | Prevents writes to container filesystem (writable paths use emptyDir volumes) |
@@ -1824,10 +1824,10 @@ kubectl get pod -n devsecops-portfolio -l app=api \
 
 ```json
 {
-    "fsGroup": 1000,
-    "runAsGroup": 1000,
+    "fsGroup": 1001,
+    "runAsGroup": 1001,
     "runAsNonRoot": true,
-    "runAsUser": 1000,
+    "runAsUser": 1001,
     "seccompProfile": {
         "type": "RuntimeDefault"
     }
@@ -1851,14 +1851,14 @@ kubectl get pod -n devsecops-portfolio -l app=api \
     },
     "readOnlyRootFilesystem": true,
     "runAsNonRoot": true,
-    "runAsUser": 1000
+    "runAsUser": 1001
 }
 ```
 
 **Result:**
 
 - Both API and frontend pods rolled out successfully with the hardened security context.
-- Containers run as UID 1000, with no Linux capabilities and an immutable filesystem.
+- Containers run as UID 1001, with no Linux capabilities and an immutable filesystem.
 - Rollout completed without errors — the application images are compatible with non-root execution.
 
 ---
