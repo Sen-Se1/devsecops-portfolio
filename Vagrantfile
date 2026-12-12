@@ -22,7 +22,7 @@ Vagrant.configure("2") do |config|
 
   # --------------------------------------------------
   # 4. DNS fix (required inside the libvirt guest)
-  # --------------------------------------------------
+  # --------https://github.com/Sen-Se1/devsecops-portfolio------------------------------------------
   config.vm.provision "shell", name: "dns-fix", inline: <<-SHELL
     set -e
     mkdir -p /etc/systemd/resolved.conf.d
