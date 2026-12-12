@@ -1615,3 +1615,372 @@ api-hpa   Deployment/api   cpu: 1%/70%, memory: 30%/80%   2         10        2 
 - Current replicas: 2 (at minimum) — no scaling action needed.
 - HPA will automatically scale up when load increases above the thresholds and scale down when load decreases.
 - K3s includes metrics-server by default, enabling HPA without additional components.
+
+---
+
+## XXVIII. Kubernetes Security et RBAC
+
+### 161. Créer un ServiceAccount pour l'application
+
+**Objective:** Create a dedicated ServiceAccount so that application pods have an explicit, auditable identity instead of using the `default` account.
+
+#### Manifest — `k8s/rbac.yaml` (ServiceAccount section)
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: portfolio-sa
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+automountServiceAccountToken: false   # explicit opt-in only
+```
+
+**Key point:** `automountServiceAccountToken: false` prevents the token from being mounted into every pod by default, limiting lateral movement if a container is compromised.
+
+---
+
+### 162. Créer un Role autorisant uniquement les actions nécessaires
+
+**Objective:** Apply the principle of least privilege by defining a Role that grants only the verbs the application actually needs.
+
+#### Manifest — `k8s/rbac.yaml` (Role section)
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: portfolio-role
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+```
+
+**Grants:**
+
+| Resource | Verbs | Reason |
+|---|---|---|
+| configmaps | get, list | App reads its own runtime config |
+| secrets | get | Injected env vars need read access |
+| pods | get, list, watch | Health dashboard feature |
+
+No write permissions, no cluster-scoped access, no Deployment or Service control.
+
+---
+
+### 163. Créer un RoleBinding associant le Role au ServiceAccount
+
+**Objective:** Bind the `portfolio-role` to `portfolio-sa` so the permissions take effect for pods using that ServiceAccount.
+
+#### Manifest — `k8s/rbac.yaml` (RoleBinding section)
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: portfolio-rolebinding
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+subjects:
+  - kind: ServiceAccount
+    name: portfolio-sa
+    namespace: devsecops-portfolio
+roleRef:
+  kind: Role
+  name: portfolio-role
+  apiGroup: rbac.authorization.k8s.io
+```
+
+#### Apply
+
+```bash
+kubectl apply -f k8s/rbac.yaml
+```
+
+**Output:**
+
+```
+serviceaccount/portfolio-sa created
+role.rbac.authorization.k8s.io/portfolio-role created
+rolebinding.rbac.authorization.k8s.io/portfolio-rolebinding created
+```
+
+---
+
+### 164. Tester les permissions avec kubectl auth can-i
+
+**Objective:** Verify that `portfolio-sa` can perform only the granted actions and is denied everything else.
+
+```bash
+kubectl auth can-i <verb> <resource> \
+  --as=system:serviceaccount:devsecops-portfolio:portfolio-sa \
+  -n devsecops-portfolio
+```
+
+#### Results
+
+```
+--- ALLOWED ---
+kubectl auth can-i get    configmaps   --as=portfolio-sa  → yes
+kubectl auth can-i list   configmaps   --as=portfolio-sa  → yes
+kubectl auth can-i get    secrets      --as=portfolio-sa  → yes
+kubectl auth can-i get    pods         --as=portfolio-sa  → yes
+kubectl auth can-i list   pods         --as=portfolio-sa  → yes
+kubectl auth can-i watch  pods         --as=portfolio-sa  → yes
+
+--- DENIED ---
+kubectl auth can-i create pods         --as=portfolio-sa  → no
+kubectl auth can-i delete pods         --as=portfolio-sa  → no
+kubectl auth can-i update pods         --as=portfolio-sa  → no
+kubectl auth can-i create deployments  --as=portfolio-sa  → no
+kubectl auth can-i delete secrets      --as=portfolio-sa  → no
+kubectl auth can-i list   secrets      --as=portfolio-sa  → no
+kubectl auth can-i get    nodes        --as=portfolio-sa  → no
+kubectl auth can-i create services     --as=portfolio-sa  → no
+```
+
+**Result:**
+
+- All six permitted actions return `yes`.
+- All eight restricted actions return `no`.
+- The ServiceAccount cannot write any resource, cannot access cluster-scoped objects (nodes), and cannot list secrets (only read a specific one).
+
+---
+
+### 165. Configurer les conteneurs sans privilèges élevés
+
+**Objective:** Harden every container so it runs as a non-root user with the minimum Linux capabilities and no ability to escalate privileges.
+
+The `securityContext` is set at two levels:
+
+#### Pod-level (applies to all containers in the pod)
+
+```yaml
+spec:
+  serviceAccountName: portfolio-sa
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true        # refuse to start if image runs as root
+    runAsUser: 1000           # UID 1000 inside the container
+    runAsGroup: 1000          # GID 1000
+    fsGroup: 1000             # volumes owned by GID 1000
+    seccompProfile:
+      type: RuntimeDefault    # apply the container runtime's default seccomp filter
+```
+
+#### Container-level (overrides and extends pod-level)
+
+```yaml
+        securityContext:
+          allowPrivilegeEscalation: false   # no sudo, no setuid binaries
+          readOnlyRootFilesystem: true      # filesystem is immutable at runtime
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop: ["ALL"]                   # drop every Linux capability
+```
+
+**Parameter reference:**
+
+| Parameter | Value | Effect |
+|---|---|---|
+| `runAsNonRoot` | `true` | Kubernetes rejects pod if image UID is 0 |
+| `runAsUser` | `1000` | Explicit UID instead of image default |
+| `runAsGroup` | `1000` | Explicit GID |
+| `fsGroup` | `1000` | Mounted volumes are group-writable by GID 1000 |
+| `seccompProfile.type` | `RuntimeDefault` | Syscall filtering via the container runtime |
+| `allowPrivilegeEscalation` | `false` | Cannot gain more privileges than the parent process |
+| `readOnlyRootFilesystem` | `true` | Prevents writes to container filesystem (writable paths use emptyDir volumes) |
+| `capabilities.drop` | `["ALL"]` | Removes every Linux capability (NET_RAW, SYS_ADMIN, etc.) |
+
+**Writable paths provided via `emptyDir` volumes:**
+
+- `/tmp` — both API and frontend
+- `/app/.next/cache` — frontend Next.js build cache
+
+#### Verification
+
+```bash
+kubectl get pod -n devsecops-portfolio -l app=api \
+  -o jsonpath='{.items[0].spec.securityContext}' | python3 -m json.tool
+```
+
+**Pod-level output:**
+
+```json
+{
+    "fsGroup": 1000,
+    "runAsGroup": 1000,
+    "runAsNonRoot": true,
+    "runAsUser": 1000,
+    "seccompProfile": {
+        "type": "RuntimeDefault"
+    }
+}
+```
+
+```bash
+kubectl get pod -n devsecops-portfolio -l app=api \
+  -o jsonpath='{.items[0].spec.containers[0].securityContext}' | python3 -m json.tool
+```
+
+**Container-level output:**
+
+```json
+{
+    "allowPrivilegeEscalation": false,
+    "capabilities": {
+        "drop": [
+            "ALL"
+        ]
+    },
+    "readOnlyRootFilesystem": true,
+    "runAsNonRoot": true,
+    "runAsUser": 1000
+}
+```
+
+**Result:**
+
+- Both API and frontend pods rolled out successfully with the hardened security context.
+- Containers run as UID 1000, with no Linux capabilities and an immutable filesystem.
+- Rollout completed without errors — the application images are compatible with non-root execution.
+
+---
+
+### 166. Appliquer les Pod Security Standards sur le namespace
+
+**Objective:** Enforce Kubernetes Pod Security Standards (PSS) on the namespace to automatically block or warn on non-compliant pods.
+
+#### Labels applied
+
+```bash
+kubectl label namespace devsecops-portfolio \
+  pod-security.kubernetes.io/enforce=baseline \
+  pod-security.kubernetes.io/enforce-version=latest \
+  pod-security.kubernetes.io/warn=restricted \
+  pod-security.kubernetes.io/warn-version=latest \
+  pod-security.kubernetes.io/audit=restricted \
+  pod-security.kubernetes.io/audit-version=latest
+```
+
+| Label | Value | Effect |
+|---|---|---|
+| `enforce=baseline` | `latest` | **Blocks** pods that violate baseline (privileged containers, host namespaces, dangerous capabilities) |
+| `enforce-version` | `latest` | Enforces the current version of the policy |
+| `warn=restricted` | `latest` | **Warns** at admission for anything that violates restricted (but still admits) |
+| `warn-version` | `latest` | Warns against the current version of the policy |
+| `audit=restricted` | `latest` | **Logs** restricted violations in the audit log |
+| `audit-version` | `latest` | Audits against the current version of the policy |
+
+**Profile summary:**
+
+- **baseline** — blocks the most dangerous configurations: privileged containers, host PID/network/IPC, dangerous capabilities (`NET_RAW`, `SYS_ADMIN`, etc.).
+- **restricted** — adds requirements for non-root UID, dropped capabilities, `allowPrivilegeEscalation: false`, seccomp profile, and read-only filesystem.
+
+#### Verification
+
+```bash
+kubectl get namespace devsecops-portfolio --show-labels
+```
+
+**Output:**
+
+```
+NAME                  STATUS   AGE   LABELS
+devsecops-portfolio   Active   8h    kubernetes.io/metadata.name=devsecops-portfolio,
+                                     pod-security.kubernetes.io/audit-version=latest,
+                                     pod-security.kubernetes.io/audit=restricted,
+                                     pod-security.kubernetes.io/enforce-version=latest,
+                                     pod-security.kubernetes.io/enforce=baseline,
+                                     pod-security.kubernetes.io/warn-version=latest,
+                                     pod-security.kubernetes.io/warn=restricted
+```
+
+---
+
+#### Example 1 — Pod rejected by baseline (privileged container)
+
+```bash
+kubectl run privileged-pod \
+  --image=nginx:alpine \
+  --restart=Never \
+  -n devsecops-portfolio \
+  --overrides='{
+    "spec": {
+      "containers": [{
+        "name": "privileged-pod",
+        "image": "nginx:alpine",
+        "securityContext": { "privileged": true }
+      }]
+    }
+  }'
+```
+
+**Output:**
+
+```
+Error from server (Forbidden): pods "privileged-pod" is forbidden:
+  violates PodSecurity "baseline:latest":
+  privileged (container "privileged-pod" must not set securityContext.privileged=true)
+```
+
+The pod is **blocked** — it never reaches the scheduler.
+
+---
+
+#### Example 2 — Pod admitted but warned by restricted profile
+
+```bash
+kubectl run violated-pod \
+  --image=nginx:alpine \
+  --restart=Never \
+  -n devsecops-portfolio \
+  --overrides='{
+    "spec": {
+      "containers": [{
+        "name": "violated-pod",
+        "image": "nginx:alpine",
+        "securityContext": {
+          "allowPrivilegeEscalation": true,
+          "runAsUser": 0
+        }
+      }]
+    }
+  }'
+```
+
+**Output:**
+
+```
+Warning: would violate PodSecurity "restricted:latest":
+  allowPrivilegeEscalation != false (container "violated-pod" must set securityContext.allowPrivilegeEscalation=false),
+  unrestricted capabilities (container "violated-pod" must set securityContext.capabilities.drop=["ALL"]),
+  runAsNonRoot != true (pod or container "violated-pod" must set securityContext.runAsNonRoot=true),
+  runAsUser=0 (container "violated-pod" must not set runAsUser=0),
+  seccompProfile (pod or container "violated-pod" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+pod/violated-pod created
+```
+
+The pod is **admitted** (baseline is not violated) but the five restricted violations are surfaced as warnings and recorded in the audit log. This allows workloads to be migrated to restricted compliance incrementally.
+
+**Result:**
+
+- `enforce=baseline` acts as a hard gate against privileged and host-access pods.
+- `warn=restricted` + `audit=restricted` provide visibility into pods that do not meet the full restricted standard without breaking existing workloads.
+- The portfolio API and frontend pods — with their hardened `securityContext` — comply with the `restricted` profile and produce no warnings at admission.

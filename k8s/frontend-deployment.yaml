@@ -19,6 +19,15 @@ spec:
         tier: frontend
         project: devsecops-portfolio
     spec:
+      serviceAccountName: portfolio-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001       # nextjs user (uid 1001) created in Dockerfile
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: frontend
           image: sen5e1/devsecops-portfolio-frontend:latest
@@ -36,6 +45,18 @@ spec:
             limits:
               cpu: "500m"
               memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1001
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: nextjs-cache
+              mountPath: /app/.next/cache
           readinessProbe:
             httpGet:
               path: /
@@ -48,4 +69,9 @@ spec:
               port: 3000
             initialDelaySeconds: 15
             periodSeconds: 10
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: nextjs-cache
+          emptyDir: {}
       restartPolicy: Always
