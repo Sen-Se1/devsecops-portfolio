@@ -3219,3 +3219,787 @@ Step 3: GET  /v1/secret/data/devsecops-portfolio/postgres
 | Audit log | Kubernetes audit log | Vault audit device (file, syslog, socket) |
 | Leasing / TTL | None | Per-token and per-secret TTL |
 | Cross-cluster | Not natively | Single Vault cluster serves multiple k8s clusters |
+
+---
+
+## XXXII. Gestion avancée des secrets — External Secrets, Floci et Sealed Secrets
+
+### 180. Installer External Secrets Operator
+
+**Objective:** Install the External Secrets Operator (ESO) so that secrets stored in Vault or in Floci's Secrets Manager can be reconciled into native Kubernetes `Secret` objects without any manual `kubectl create secret` step.
+
+ESO is made of three controllers plus the `external-secrets.io` CRDs: the main controller, an admission webhook, and a certificate controller. On the 2-CPU / 3.8 GB lab VM each controller runs with one replica and modest resource requests.
+
+#### Helm values — `k8s/eso-install-values.yaml`
+
+```yaml
+replicaCount: 1
+
+# The AWS provider has no endpoint field in the SecretStore spec: the endpoint
+# is configured on the controller with the SDK's service-specific env vars.
+# Both AWS Secrets Manager and STS calls are redirected to the in-cluster
+# Floci emulator; EC2 metadata probing is disabled so the controller never
+# tries to reach the real AWS.
+extraEnv:
+  - name: AWS_SECRETSMANAGER_ENDPOINT
+    value: http://floci.floci.svc.cluster.local:4566
+  - name: AWS_STS_ENDPOINT
+    value: http://floci.floci.svc.cluster.local:4566
+  - name: AWS_EC2_METADATA_DISABLED
+    value: "true"
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+
+webhook:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+certController:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+```
+
+#### Install
+
+```bash
+helm repo add external-secrets https://charts.external-secrets.io
+helm repo update external-secrets
+
+helm upgrade --install external-secrets external-secrets/external-secrets \
+  --namespace external-secrets \
+  --create-namespace \
+  --version 2.15.0 \
+  -f k8s/eso-install-values.yaml \
+  --wait
+```
+
+#### Verify
+
+```bash
+kubectl get pods -n external-secrets
+helm list -n external-secrets
+```
+
+```text
+NAME                                                READY   STATUS    RESTARTS   AGE
+external-secrets-74d84d48f7-z58gd                   1/1     Running   0          8m45s
+external-secrets-cert-controller-74cb667d85-nht5n   1/1     Running   0          15m
+external-secrets-webhook-65d7bb7fc5-k7jxc           1/1     Running   0          15m
+```
+
+```text
+NAME            	NAMESPACE       	REVISION	STATUS  	CHART                  	APP VERSION
+external-secrets	external-secrets	2       	deployed	external-secrets-2.15.0	v2.15.0
+```
+
+The CRDs `ExternalSecret`, `SecretStore`, `ClusterSecretStore` and `PushSecret` are installed automatically by the chart (`installCRDs: true`). Both `external-secrets.io/v1` and the deprecated `v1beta1` versions are served; the manifests in this portfolio use `v1`.
+
+**Result:**
+
+- ESO v2.15.0 runs as three healthy pods in the `external-secrets` namespace.
+- The controller is already configured to reach Floci for the AWS provider (task 182); the Vault provider is configured per-store (task 181).
+- No application manifest contains a static Vault token: authentication is delegated to Kubernetes ServiceAccount tokens.
+
+---
+
+### 181. Synchroniser le secret Vault vers un Secret Kubernetes utilisé par l'API
+
+**Objective:** Create a `SecretStore` backed by Vault and an `ExternalSecret` that materialises the Vault KV entry `secret/devsecops-portfolio/api` into the existing `api-secret` Kubernetes Secret consumed by the API Deployment.
+
+#### Authentication model
+
+The Vault Kubernetes auth method is already enabled and the role `devsecops-portfolio-api` is bound to `portfolio-sa` in the `devsecops-portfolio` namespace (task 179). The `SecretStore` references that ServiceAccount; ESO requests a short-lived token via the TokenRequest API, exchanges it with Vault, and receives a Vault token carrying only the `devsecops-portfolio-api` policy (read on the API and PostgreSQL paths).
+
+#### Manifest — `k8s/eso-vault.yaml`
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: vault-backend
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+spec:
+  provider:
+    vault:
+      server: http://vault.vault.svc.cluster.local:8200
+      path: secret
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: devsecops-portfolio-api
+          serviceAccountRef:
+            name: portfolio-sa
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: api-secret
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    name: vault-backend
+    kind: SecretStore
+  target:
+    name: api-secret
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  dataFrom:
+    - extract:
+        key: devsecops-portfolio/api
+```
+
+`dataFrom.extract` creates one key in the Kubernetes Secret for every property stored in Vault (`NODE_ENV`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`).
+
+#### Apply
+
+The Secret used to be created imperatively in task 148. It is deleted once so that ESO can take ownership and add its controller owner reference:
+
+```bash
+kubectl delete secret api-secret -n devsecops-portfolio --ignore-not-found
+kubectl apply -f k8s/eso-vault.yaml
+```
+
+The API Deployment does **not** change: it already references `api-secret` via `envFrom`.
+
+```yaml
+envFrom:
+  - configMapRef:
+      name: api-config
+  - secretRef:
+      name: api-secret
+  - secretRef:
+      name: postgres-secret
+  - secretRef:
+      name: floci-secret    # added in task 182
+```
+
+#### Verify
+
+```bash
+kubectl get secretstore,externalsecret -n devsecops-portfolio
+kubectl get secret api-secret -n devsecops-portfolio
+kubectl describe externalsecret api-secret -n devsecops-portfolio
+```
+
+```text
+NAME                                                   AGE     STATUS   CAPABILITIES   READY
+secretstore.external-secrets.io/vault-backend          8m38s   Valid    ReadWrite      True
+
+NAME                                              STORETYPE     STORE           REFRESH INTERVAL   STATUS         READY   LAST SYNC
+externalsecret.external-secrets.io/api-secret     SecretStore   vault-backend   1m                 SecretSynced   True    37s
+```
+
+```text
+NAME        TYPE     DATA   AGE
+api-secret  Opaque   3      9s
+```
+
+```text
+Status:
+  Binding:
+    Name:  api-secret
+  Conditions:
+    Message:  secret synced
+    Reason:   SecretSynced
+    Status:   True
+    Type:     Ready
+  Refresh Time:  2026-12-12T22:48:36Z
+Events:
+  Normal  Created  external-secrets  secret created
+```
+
+The keys inside the pod confirm that the Secret is the one Vault produced:
+
+```bash
+kubectl exec -n devsecops-portfolio \
+  $(kubectl get pod -n devsecops-portfolio -l app=api \
+    -o jsonpath='{.items[0].metadata.name}') \
+  -- env | grep -E '^(AWS_|NODE_ENV)'
+```
+
+```text
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+NODE_ENV=production
+```
+
+**Result:**
+
+- ESO created and now owns `api-secret`; the API consumes it exactly as before.
+- The Secret is refreshed from Vault every 60 seconds; drift between Vault and the cluster is reconciled automatically.
+- No static Vault credential is stored in the cluster: ESO authenticates with the `portfolio-sa` ServiceAccount token and the least-privilege Vault role.
+- The SecretStore reports `Valid` and the ExternalSecret reports `SecretSynced / Ready=True`.
+
+---
+
+### 182. Synchroniser également un secret depuis Secrets Manager de Floci
+
+**Objective:** Add a second backend to ESO — the AWS Secrets Manager emulator exposed by Floci — and materialise a secret from it as a native Kubernetes Secret consumed by the API.
+
+#### Deploy Floci in the cluster — `k8s/floci.yaml`
+
+The Floci container is normally started by Docker Compose on the host, but the ESO controller runs inside K3s and needs a stable in-cluster endpoint. Floci is therefore deployed as a small Stateful-like workload with a `PersistentVolumeClaim` for `/app/data`.
+
+Two details matter:
+
+1. The upstream image runs as root. To satisfy the Kyverno `require-run-as-non-root` policy, the pod runs as UID/GID `1000` and the PVC is mounted with `fsGroup: 1000`, which makes `/app/data` writable.
+2. Kubernetes normally injects `FLOCI_SERVICE_HOST` and `FLOCI_PORT=tcp://…` for a Service named `floci`. SmallRye Config maps `FLOCI_PORT` onto the integer `floci.port` property, which crashes the emulator at boot. `enableServiceLinks: false` disables those injected variables.
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: floci
+  labels:
+    project: devsecops-portfolio
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: floci-data
+  namespace: floci
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: floci
+  namespace: floci
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: floci
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: floci
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: floci
+          image: floci/floci:2.6.0
+          ports:
+            - name: http
+              containerPort: 4566
+          env:
+            - name: FLOCI_HOSTNAME
+              value: floci.floci.svc.cluster.local
+            - name: FLOCI_STORAGE_MODE
+              value: persistent
+            - name: FLOCI_STORAGE_PERSISTENT_PATH
+              value: /app/data
+            - name: FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE
+              value: "true"
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /_localstack/health
+              port: 4566
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: floci-data
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: floci
+  namespace: floci
+spec:
+  selector:
+    app: floci
+  ports:
+    - name: http
+      port: 4566
+      targetPort: 4566
+```
+
+```bash
+kubectl apply -f k8s/floci.yaml
+kubectl rollout status deployment/floci -n floci
+```
+
+```text
+NAME                        READY   STATUS    RESTARTS   AGE
+pod/floci-bf66cc8bc-8dl2h   1/1     Running   0          9m53s
+
+NAME    TYPE        CLUSTER-IP    PORT(S)    AGE
+floci   ClusterIP   10.43.96.6    4566/TCP   13m
+```
+
+#### Create the secret in Floci Secrets Manager — `k8s/floci-secret-config.sh`
+
+The standard Floci image does not contain a shell or the AWS CLI, so the script opens a short-lived port-forward and drives the emulator from the host with the real AWS CLI:
+
+```bash
+kubectl port-forward -n floci svc/floci 4566:4566 &
+export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1
+
+aws --endpoint-url http://127.0.0.1:4566 secretsmanager create-secret \
+  --name devsecops-portfolio/floci \
+  --secret-string '{"FLOCI_ENABLED":"true","FLOCI_ENDPOINT":"http://floci.floci.svc.cluster.local:4566","AWS_REGION":"us-east-1","FLOCI_S3_BUCKET":"devsecops-portfolio-bucket","FLOCI_SQS_QUEUE_NAME":"contact-notifications"}'
+```
+
+```bash
+./k8s/floci-secret-config.sh
+```
+
+```text
+▶ Upserting Secrets Manager secret devsecops-portfolio/floci ...
+✓ Secret created
+{
+    "Name": "devsecops-portfolio/floci",
+    "ARN": "arn:aws:secretsmanager:us-east-1:000000000000:secret:devsecops-portfolio/floci-Q6SAV5",
+    "VersionIdsToStages": {
+        "4b8bf4f8-d5d4-4a7c-8c6d-082c4d48621f": ["AWSCURRENT"]
+    }
+}
+```
+
+#### ESO SecretStore + ExternalSecret — `k8s/eso-floci.yaml`
+
+The ESO AWS provider does not expose an `endpoint` field in the `SecretStore` spec. The endpoint is therefore set on the ESO controller with `AWS_SECRETSMANAGER_ENDPOINT` and `AWS_STS_ENDPOINT` (see `k8s/eso-install-values.yaml`). The store itself only declares the region, the service and the static Floci credentials.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: floci-credentials
+  namespace: devsecops-portfolio
+type: Opaque
+stringData:
+  access-key-id: test
+  secret-access-key: test
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: floci-secretsmanager
+  namespace: devsecops-portfolio
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-1
+      auth:
+        secretRef:
+          accessKeyIDSecretRef:
+            name: floci-credentials
+            key: access-key-id
+          secretAccessKeySecretRef:
+            name: floci-credentials
+            key: secret-access-key
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: floci-secret
+  namespace: devsecops-portfolio
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    name: floci-secretsmanager
+    kind: SecretStore
+  target:
+    name: floci-secret
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  dataFrom:
+    - extract:
+        key: devsecops-portfolio/floci
+```
+
+```bash
+kubectl apply -f k8s/eso-floci.yaml
+```
+
+```text
+NAME                                                   STATUS   CAPABILITIES   READY
+secretstore.external-secrets.io/floci-secretsmanager   Valid    ReadWrite      True
+
+NAME                                              STORETYPE     STORE                  REFRESH INTERVAL   STATUS         READY
+externalsecret.external-secrets.io/floci-secret   SecretStore   floci-secretsmanager   1m                 SecretSynced   True
+```
+
+```bash
+kubectl get secret floci-secret -n devsecops-portfolio -o jsonpath='{.data}' \
+  | python3 -c 'import json,sys; print("\n".join(sorted(json.load(sys.stdin))))'
+```
+
+```text
+AWS_REGION
+FLOCI_ENABLED
+FLOCI_ENDPOINT
+FLOCI_S3_BUCKET
+FLOCI_SQS_QUEUE_NAME
+```
+
+The API Deployment now consumes the synced Secret next to the Vault and PostgreSQL secrets:
+
+```yaml
+envFrom:
+  - configMapRef:
+      name: api-config
+  - secretRef:
+      name: api-secret
+  - secretRef:
+      name: postgres-secret
+  - secretRef:
+      name: floci-secret
+```
+
+A NetworkPolicy was added so the API can reach Floci on port `4566`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-to-floci
+  namespace: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: floci
+      ports:
+        - port: 4566
+          protocol: TCP
+```
+
+The running API pod confirms both the SyncedSecret values and reachability:
+
+```bash
+kubectl exec -n devsecops-portfolio <api-pod> -- env | grep -E '^(AWS_|FLOCI_)'
+```
+
+```text
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_REGION=us-east-1
+AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+FLOCI_ENABLED=true
+FLOCI_ENDPOINT=http://floci.floci.svc.cluster.local:4566
+FLOCI_S3_BUCKET=devsecops-portfolio-bucket
+FLOCI_SQS_QUEUE_NAME=contact-notifications
+```
+
+```bash
+kubectl exec -n devsecops-portfolio <api-pod> -- node -e \
+  "fetch('http://floci.floci.svc.cluster.local:4566/_localstack/health').then(r=>r.text()).then(console.log)"
+```
+
+```json
+{"status":"UP","cloud":"aws","services":{"ssm":"running","sqs":"running","s3":"running", ...}}
+```
+
+**Result:**
+
+- Floci 2.6.0 runs in its own namespace with a persistent volume and health probes.
+- The `devsecops-portfolio/floci` secret is stored in Floci's Secrets Manager and synced every minute by ESO into the `floci-secret` Kubernetes Secret.
+- The API receives the Floci endpoint, bucket and queue names through `envFrom`; it can reach the emulator through the new NetworkPolicy.
+- The same ESO controller now reconciles two different providers (Vault and AWS Secrets Manager) with two namespaced `SecretStore` objects.
+
+---
+
+### 183. Tester Sealed Secrets
+
+**Objective:** Encrypt a Kubernetes Secret with Sealed Secrets so that only the ciphertext is committed to Git, while the in-cluster controller can decrypt it into a normal Kubernetes Secret.
+
+#### Install the controller
+
+The historical Bitnami Helm repository for Sealed Secrets is no longer published, so the upstream release manifest is vendored as `k8s/sealed-secrets-controller.yaml` (v0.41.2) with `resources.requests`/`limits` added so that it passes the Kyverno `require-resource-requests-limits` policy. The controller already runs as non-root with a read-only root filesystem.
+
+```bash
+kubectl apply -f k8s/sealed-secrets-controller.yaml
+kubectl rollout status deployment/sealed-secrets-controller -n kube-system
+```
+
+```text
+NAME                                         READY   STATUS    RESTARTS   AGE
+sealed-secrets-controller-68f7c96f6b-7ttkp   1/1     Running   0          3m10s
+```
+
+#### Install the kubeseal client
+
+```bash
+curl -fsSL -o kubeseal.tar.gz \
+  https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
+tar -xzf kubeseal.tar.gz kubeseal
+install -m 0755 kubeseal "$HOME/.local/bin/kubeseal"
+kubeseal --version
+```
+
+```text
+kubeseal version: 0.41.2
+```
+
+#### Generate the sealed manifest
+
+`kubeseal` fetches the controller's public certificate and encrypts the Secret. The plaintext Secret never needs to be written to disk.
+
+```bash
+kubeseal --fetch-cert \
+  --controller-name sealed-secrets-controller \
+  --controller-namespace kube-system > /tmp/sealed-secrets-cert.pem
+
+kubectl create secret generic demo-sealed-secret \
+  --namespace devsecops-portfolio \
+  --from-literal=DEMO_API_TOKEN='s3cr3t-demo-token-2026' \
+  --dry-run=client -o yaml \
+  | kubeseal --cert /tmp/sealed-secrets-cert.pem --format yaml \
+  > k8s/sealed-secret-demo.yaml
+```
+
+The committed file — `k8s/sealed-secret-demo.yaml` — contains only ciphertext:
+
+```yaml
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: demo-sealed-secret
+  namespace: devsecops-portfolio
+spec:
+  encryptedData:
+    DEMO_API_TOKEN: AgCcxmr/XnEZjLLxyWn3PnVY6n/myUfcc9SfQ+FjfApJCYiGvQJlgKo3kpF1MO94Zpz0bD6S+Fbkape4dmii5i9IZKDak+KdtSk3snT6y2S/wUwJQFH+XLy0+pmK6HUIw6qkTjWNifIRQU89uBctHdf2q6uh6A71BjDfplZcsaYDn58xd/bKeucA/OymR4jFuzjRTNyV+4mTaHELdLHuYyvDYP2mdePc3x2W0e7pe3hc6fu2EHdIqvANQAgwChRt+NZeNshGItSJH/1h9JInzr8P85Wro1f7GgbGQjBSgSmXuld92NvJyJFEVw1W2erDKASBjout0oMVgO5juBh0zJuJZollCzLZp/oWRqbeLgWbNPK3/n/IIsSejX4mP7rLOesGv1lflcc4prMz1bRFD67CH3IDNIxfvvLpY2mxJz1sttSWRmSFtbZHikqW9oWZB61t2SCgvWOpgMk16ImR8IAIOd9OYlvGViP+A5XW3YdbzuOecCxAHTeA5nu2W4qxiBlaMrLhZeFdmwzKQOcsDG7aPBkUGjMTefDDNieyXFSHIYcy0dG0RllV4mBaEHUL+Zqq5x1+puKzK6kEGH2ZCB8Jd3CBJtIofA/Z3shypGgERGrWKzK4EGp8Bs4cN1j8S4/EleqE7hiH3sAH38DzsCRkH26fX5y9D5COPxa95QBoY3nN9tOAbv0ZVJ2KHNUY8j/kIWGysUELLu6zKfWb8WLRmim4+YpP
+  template:
+    metadata:
+      name: demo-sealed-secret
+      namespace: devsecops-portfolio
+```
+
+#### Apply and verify
+
+```bash
+kubectl apply -f k8s/sealed-secret-demo.yaml
+kubectl get sealedsecret -n devsecops-portfolio
+kubectl get secret demo-sealed-secret -n devsecops-portfolio \
+  -o jsonpath='{.data.DEMO_API_TOKEN}' | base64 -d
+```
+
+```text
+NAME                 AGE
+demo-sealed-secret   2m15s
+
+s3cr3t-demo-token-2026
+```
+
+**Result:**
+
+- The SealedSecret CRD is applied from Git; the controller decrypts it into a normal `demo-sealed-secret` Secret in `devsecops-portfolio`.
+- Only ciphertext is versioned: no manifest in the repository contains the plaintext value (it appears solely in the `kubectl create secret` example above, which is never applied or committed as a Secret).
+- The keypair is cluster-specific and stored in `kube-system`; the same SealedSecret can only be decrypted by this controller. Re-sealing is required after a cluster rebuild or key rotation.
+- `kubeseal` uses the default `strict` scope, binding the ciphertext to the exact secret name and namespace — it cannot be replayed into another namespace.
+
+---
+
+### 184. Effectuer une rotation d'un secret et vérifier son actualisation dans l'application
+
+**Objective:** Rotate the API credential in Vault, let ESO refresh the Kubernetes Secret, and have Reloader restart the API pods so the new value is actually used by the running application.
+
+#### Why Reloader is needed
+
+The API consumes the Secret with `envFrom`. Environment variables are resolved only when the container starts: updating a Secret does not modify the environment of an already-running process. ESO can update the Secret, but a rollout is required for the pods to see the new value.
+
+Reloader watches Secrets and restarts annotated Deployments when their content changes.
+
+```bash
+helm upgrade --install reloader stakater/reloader \
+  --namespace reloader --create-namespace \
+  --version 2.2.21 \
+  --set reloader.deployment.resources.requests.cpu=10m \
+  --set reloader.deployment.resources.requests.memory=32Mi \
+  --set reloader.deployment.resources.limits.cpu=100m \
+  --set reloader.deployment.resources.limits.memory=128Mi \
+  --set reloader.readOnlyRootFileSystem=true \
+  --set reloader.deployment.containerSecurityContext.allowPrivilegeEscalation=false \
+  --set reloader.deployment.containerSecurityContext.capabilities.drop[0]=ALL \
+  --wait
+```
+
+The annotation is set on the Deployment metadata (not on the pod template):
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: devsecops-portfolio
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  ...
+```
+
+#### Rotate the Vault value — `k8s/rotate-api-secret.sh`
+
+```bash
+kubectl exec -n vault vault-0 -- sh -c \
+  'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root vault kv patch \
+     secret/devsecops-portfolio/api \
+     AWS_SECRET_ACCESS_KEY=rotated-2026-EXAMPLE-AWS-SECRET-KEY'
+```
+
+The script performs the patch and then polls the whole chain: ExternalSecret `refreshTime`, Kubernetes Secret content, Reloader rollout, and the environment of the new API pods.
+
+```bash
+./k8s/rotate-api-secret.sh 'rotated-2026-EXAMPLE-AWS-SECRET-KEY'
+```
+
+```text
+▶ Current Vault value:
+wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+
+▶ Rotating AWS_SECRET_ACCESS_KEY in Vault ...
+Secret Path:  secret/data/devsecops-portfolio/api
+Metadata:     version 5
+
+▶ New Vault version:
+current_version         5
+
+▶ Waiting for External Secrets Operator to refresh (refreshInterval: 1m) ...
+✓ ESO synced at 2026-12-12T22:56:36Z (status: SecretSynced)
+
+▶ Waiting for Reloader to roll the API Deployment ...
+✓ Reloader restarted the API pods; pods now report the rotated value:
+NAME                   READY   STATUS        RESTARTS   AGE
+api-58fd6cfd5d-bp2nc   1/1     Running       0          30s
+api-58fd6cfd5d-sl978   1/1     Running       0          16s
+
+  AWS_SECRET_ACCESS_KEY=rotated-2026-EXAMPLE-AWS-SECRET-KEY
+```
+
+#### Verify independently
+
+```bash
+# 1 — Vault source of truth
+kubectl exec -n vault vault-0 -- sh -c \
+  'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root vault kv get -field=AWS_SECRET_ACCESS_KEY secret/devsecops-portfolio/api'
+
+# 2 — Kubernetes Secret refreshed by ESO
+kubectl get secret api-secret -n devsecops-portfolio \
+  -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d; echo
+
+# 3 — Application pod actually using the new value
+kubectl exec -n devsecops-portfolio <new-api-pod> -- printenv AWS_SECRET_ACCESS_KEY
+
+# 4 — Application still healthy after the rolling restart
+curl -sk https://portfolio.local/api/health
+```
+
+```text
+rotated-2026-EXAMPLE-AWS-SECRET-KEY
+rotated-2026-EXAMPLE-AWS-SECRET-KEY
+rotated-2026-EXAMPLE-AWS-SECRET-KEY
+{"status":"ok","message":"API is running"}
+```
+
+**Result:**
+
+- The Vault KV entry moved from version 4 to version 5 without touching any Kubernetes manifest or Git file.
+- ESO reconciled the new value into `api-secret` within the 1-minute `refreshInterval`; the ExternalSecret reported `SecretSynced` and a new `Refresh Time`.
+- Reloader detected the Secret update and performed a rolling restart; both new API pods report the rotated value.
+- The application remained available (`/api/health` returns `200`) throughout the rolling update.
+- Without Reloader, the same result is obtained with `kubectl rollout restart deployment/api -n devsecops-portfolio`; the restart step is inherent to `envFrom` consumption.
+
+> **Policy note:** the first rotation rollout was blocked by the Kyverno and Gatekeeper `disallow-latest-tag` policies because the Deployment still used `:latest`. Both application Deployments were pinned to their immutable manifest digests (`image: sen5e1/...@sha256:...`), which satisfies the policies and makes the rollout reproducible.
+
+---
+
+### Comparaison — Secret Kubernetes, Vault + External Secrets et Sealed Secrets
+
+| Criterion | Kubernetes Secret (native) | Vault + External Secrets Operator | Sealed Secrets |
+|---|---|---|---|
+| **Source of truth** | The Secret object in etcd | Vault KV / dynamic engines | The SealedSecret manifest in Git |
+| **At rest** | base64 in etcd; encrypted only if the API server has an `EncryptionConfiguration` | Vault encrypts at rest (AES-256) and can use auto-unseal/KMS | Ciphertext in Git; the decrypted Secret is a normal base64 Secret in etcd |
+| **Safe to commit to Git** | No — base64 is trivially reversible | Yes for the `ExternalSecret`/`SecretStore` (they contain references, not values) | Yes — only asymmetric ciphertext is committed |
+| **Secret value in Git** | Plaintext/base64 | No | No |
+| **Authentication** | Kubernetes RBAC on the Secret object | Vault policies + Kubernetes auth / AppRole / OIDC | Controller private key in the cluster; Git access controls the ciphertext |
+| **Access control granularity** | Namespace / resource / verb | Per path and operation, short-lived tokens, leases | Kubernetes RBAC on the decrypted Secret; no per-value policy |
+| **Rotation** | Manual edit/apply | Versioned KV or dynamic secrets; ESO refresh interval; Reloader for env consumers | Re-seal and commit a new ciphertext; no automatic rotation |
+| **Dynamic secrets / TTL** | No | Yes — database credentials, cloud keys, leases | No — static secrets only |
+| **Audit** | Kubernetes audit log | Vault audit devices (file/syslog/socket) + Kubernetes audit | Git history + Kubernetes audit on the decrypted Secret |
+| **Runtime update** | Env vars require a restart; mounted volumes are refreshed by kubelet | ESO updates the K8s Secret; Reloader (or a rollout) updates env consumers | Controller updates the K8s Secret; a rollout is still required for env consumers |
+| **External dependency** | None | Vault + ESO (+ Reloader for automatic env refresh) | Sealed Secrets controller |
+| **GitOps friendliness** | Poor without an external tool | Excellent — only references are committed | Excellent — ciphertext is committed |
+| **Multi-cluster portability** | Per-cluster object | One Vault can serve many clusters | Ciphertext is bound to one controller key; re-seal per cluster |
+| **Operational cost** | Lowest | Highest (Vault HA/unseal, policies, ESO, monitoring) | Low (one controller, key backup) |
+| **Best fit** | Ephemeral/local values, bootstrap secrets | Centralised, audited, rotated secrets across environments | Static secrets in a GitOps repository with no external secret manager |
+
+#### How the three approaches fit together
+
+- **Kubernetes Secret** is the runtime primitive. Every solution ultimately materialises one — including ESO and Sealed Secrets. It is not, by itself, a secret-management strategy.
+- **Vault + External Secrets** is the strongest option when secrets must be centralised, audited, rotated, or issued dynamically (database credentials, cloud tokens). The application manifests only reference an `ExternalSecret`; the value never appears in Git. The trade-off is operational complexity: Vault must be installed, unsealed, backed up, and its policies maintained.
+- **Sealed Secrets** is the lightest GitOps option for static secrets. It requires no external service and keeps the whole workflow in Git, but it cannot rotate values, issue short-lived credentials, or provide a central audit trail. It is a good fit for small teams and for bootstrap secrets needed before Vault is available.
+
+For this portfolio the three layers are complementary:
+
+1. **Vault + ESO** manages the API and PostgreSQL credentials that need rotation and audit.
+2. **Floci Secrets Manager + ESO** demonstrates that the same operator can reconcile a second provider without changing the application.
+3. **Sealed Secrets** provides a Git-native path for static bootstrap secrets, with the ciphertext committed alongside the manifests.
+4. **Kubernetes Secrets** remain the final delivery mechanism consumed by the pods through `envFrom`.

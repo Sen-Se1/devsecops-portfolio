@@ -1,0 +1,48 @@
+# Task 181 — synchronise the Vault KV secret into the Kubernetes Secret that
+# the API already consumes via envFrom.
+#
+# Authentication uses Vault's Kubernetes auth method: ESO requests a token for
+# the portfolio-sa ServiceAccount and exchanges it for a short-lived Vault
+# token carrying the devsecops-portfolio-api policy (read on the API and
+# PostgreSQL paths only).
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: vault-backend
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+spec:
+  provider:
+    vault:
+      server: http://vault.vault.svc.cluster.local:8200
+      path: secret
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: devsecops-portfolio-api
+          serviceAccountRef:
+            name: portfolio-sa
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: api-secret
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    name: vault-backend
+    kind: SecretStore
+  target:
+    name: api-secret
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  dataFrom:
+    - extract:
+        key: devsecops-portfolio/api

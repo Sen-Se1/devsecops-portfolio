@@ -1,0 +1,61 @@
+# Task 182 — synchronise a secret stored in Floci's Secrets Manager emulator.
+#
+# The AWS provider has no per-store endpoint field, so the ESO controller is
+# configured (Helm values, k8s/eso-install-values.yaml) with
+# AWS_SECRETSMANAGER_ENDPOINT pointing at the in-cluster Floci Service.
+# Credentials are the dummy values accepted by Floci.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: floci-credentials
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+type: Opaque
+stringData:
+  access-key-id: test
+  secret-access-key: test
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: floci-secretsmanager
+  namespace: devsecops-portfolio
+  labels:
+    app: portfolio
+    project: devsecops-portfolio
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-1
+      auth:
+        secretRef:
+          accessKeyIDSecretRef:
+            name: floci-credentials
+            key: access-key-id
+          secretAccessKeySecretRef:
+            name: floci-credentials
+            key: secret-access-key
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: floci-secret
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    name: floci-secretsmanager
+    kind: SecretStore
+  target:
+    name: floci-secret
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  dataFrom:
+    - extract:
+        key: devsecops-portfolio/floci
