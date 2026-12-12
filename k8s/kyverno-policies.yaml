@@ -1,8 +1,13 @@
-# ─────────────────────────────────────────────────────────────
-# 172 – Block images tagged :latest
-#        Rationale: :latest is mutable and non-reproducible.
-#        Every image must carry an explicit, pinnable tag.
-# ─────────────────────────────────────────────────────────────
+x-excluded-namespaces: &excluded-namespaces
+  exclude:
+    any:
+      - resources:
+          namespaces:
+            - kube-system
+            - kyverno
+            - gatekeeper-system
+            - cert-manager
+
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -22,6 +27,10 @@ spec:
         any:
           - resources:
               kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kyverno, gatekeeper-system, cert-manager]
       validate:
         message: "Image must not use the ':latest' tag. Specify an explicit version tag or digest."
         foreach:
@@ -33,11 +42,6 @@ spec:
                     operator: Equals
                     value: "*:latest"
 ---
-# ─────────────────────────────────────────────────────────────
-# 173 – Block privileged containers
-#        Rationale: privileged=true gives the container full
-#        host kernel access — equivalent to root on the node.
-# ─────────────────────────────────────────────────────────────
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -57,6 +61,10 @@ spec:
         any:
           - resources:
               kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kyverno, gatekeeper-system, cert-manager]
       validate:
         message: "Containers must not set securityContext.privileged=true."
         foreach:
@@ -75,12 +83,6 @@ spec:
                     operator: Equals
                     value: true
 ---
-# ─────────────────────────────────────────────────────────────
-# 174 – Require runAsNonRoot=true
-#        Rationale: processes running as UID 0 inside a container
-#        can escape to the host if the container runtime has a
-#        vulnerability. Enforce a non-root UID at the pod level.
-# ─────────────────────────────────────────────────────────────
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -100,6 +102,10 @@ spec:
         any:
           - resources:
               kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kyverno, gatekeeper-system, cert-manager]
       validate:
         message: "Pod must set securityContext.runAsNonRoot=true (at pod or container level)."
         anyPattern:
@@ -111,11 +117,6 @@ spec:
                 - securityContext:
                     runAsNonRoot: true
 ---
-# ─────────────────────────────────────────────────────────────
-# 175 – Require CPU and memory requests AND limits on every container
-#        Rationale: missing requests break the scheduler; missing limits
-#        allow runaway processes to starve other workloads.
-# ─────────────────────────────────────────────────────────────
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -135,6 +136,10 @@ spec:
         any:
           - resources:
               kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kyverno, gatekeeper-system, cert-manager]
       validate:
         message: "Every container must set resources.requests.cpu, resources.requests.memory, resources.limits.cpu and resources.limits.memory."
         foreach:

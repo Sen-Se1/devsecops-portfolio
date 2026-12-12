@@ -2671,3 +2671,291 @@ require-run-as-non-root            true        true         True    3m    1     
 - Four `ClusterPolicy` objects with `validationFailureAction: Enforce` are active across the entire cluster.
 - Every test violation was blocked at admission with a precise error message identifying the failing policy and rule.
 - The portfolio API and frontend Deployments already comply with all four policies: they use explicit image tags, no privileged containers, `runAsNonRoot: true`, and full resource requests/limits — zero violations.
+
+---
+
+### 176. Tester un Deployment non conforme
+
+**Objective:** Submit a Deployment that intentionally violates all four Kyverno policies in a single manifest, verify that the admission webhook rejects it, and confirm that nothing was persisted to the cluster.
+
+#### Non-compliant manifest — `k8s/test-non-compliant-deployment.yaml`
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: non-compliant-app
+  namespace: devsecops-portfolio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: non-compliant-app
+  template:
+    metadata:
+      labels:
+        app: non-compliant-app
+    spec:
+      containers:
+        - name: non-compliant-app
+          image: nginx:latest          # 172 – forbidden :latest tag
+          ports:
+            - containerPort: 80
+          securityContext:
+            privileged: true           # 173 – privileged container
+                                       # 174 – runAsNonRoot absent
+                                       # 175 – no resources block
+```
+
+Four violations in one spec:
+
+| # | Field | Violation |
+|---|---|---|
+| 172 | `image: nginx:latest` | `:latest` tag is non-reproducible |
+| 173 | `privileged: true` | grants full host kernel access |
+| 174 | `runAsNonRoot` absent | container defaults to running as root |
+| 175 | `resources` absent | no requests or limits defined |
+
+#### Apply and observe rejection
+
+```bash
+kubectl apply -f k8s/test-non-compliant-deployment.yaml
+```
+
+**Output:**
+
+```
+Error from server: error when creating "k8s/test-non-compliant-deployment.yaml":
+admission webhook "validate.kyverno.svc-fail" denied the request:
+resource Deployment/devsecops-portfolio/non-compliant-app was blocked due to the following policies
+
+disallow-latest-tag:
+  autogen-check-image-tag: 'validation failure: Image must not use the '':latest'' tag.
+  Specify an explicit version tag or digest.'
+
+disallow-privileged-containers:
+  autogen-check-privileged: 'validation failure: Containers must not set
+  securityContext.privileged=true.'
+
+require-resource-requests-limits:
+  autogen-check-resources: 'validation failure: Every container must set
+  resources.requests.cpu, resources.requests.memory, resources.limits.cpu
+  and resources.limits.memory.'
+
+require-run-as-non-root:
+  autogen-check-run-as-non-root: 'validation error: Pod must set
+  securityContext.runAsNonRoot=true (at pod or container level).
+  rule autogen-check-run-as-non-root[0] failed at path
+    /spec/template/spec/securityContext/runAsNonRoot/
+  rule autogen-check-run-as-non-root[1] failed at path
+    /spec/template/spec/containers/0/securityContext/runAsNonRoot/'
+```
+
+#### Confirm nothing was persisted
+
+```bash
+kubectl get deployment non-compliant-app -n devsecops-portfolio
+```
+
+```
+Error from server (NotFound): deployments.apps "non-compliant-app" not found
+```
+
+**Result:**
+
+- All four policies triggered simultaneously in a single admission request.
+- The Deployment was rejected before reaching etcd — no object was created, no pods were scheduled.
+- Kyverno's **auto-generation** (`autogen-` prefix on the rule names) automatically extended the Pod-level policies to Deployment pod templates — no extra rules were needed to cover Deployments, DaemonSets, or StatefulSets.
+- Each rejection message names the exact policy, the rule, and the JSON path where the violation was found, making remediation straightforward for developers.
+
+---
+
+### 177. OPA Gatekeeper — réécriture de disallow-latest-tag et comparaison avec Kyverno
+
+**Objective:** Rewrite the `disallow-latest-tag` policy using OPA Gatekeeper to understand its two-object model and Rego language, then compare the two engines on the dimensions that matter for a production choice.
+
+---
+
+#### Install Gatekeeper
+
+```bash
+helm repo add gatekeeper https://open-policy-agent.github.io/gatekeeper/charts
+helm repo update gatekeeper
+
+helm install gatekeeper gatekeeper/gatekeeper \
+  --namespace gatekeeper-system \
+  --create-namespace \
+  --version 3.17.1 \
+  --set replicas=1 \
+  --set controllerManager.resources.requests.cpu=50m \
+  --set controllerManager.resources.requests.memory=128Mi \
+  --set controllerManager.resources.limits.cpu=500m \
+  --set controllerManager.resources.limits.memory=512Mi \
+  --set audit.resources.requests.cpu=50m \
+  --set audit.resources.requests.memory=64Mi \
+  --set audit.resources.limits.cpu=200m \
+  --set audit.resources.limits.memory=256Mi
+```
+
+```bash
+kubectl get pods -n gatekeeper-system
+```
+
+```
+NAME                                             READY   STATUS    RESTARTS   AGE
+gatekeeper-audit-8c4fc6dcc-vv75m                 1/1     Running   0          45s
+gatekeeper-controller-manager-579d8876b4-s7jzz   1/1     Running   0          45s
+```
+
+---
+
+#### How Gatekeeper policies work
+
+Gatekeeper requires **two separate objects** for every policy:
+
+```
+ConstraintTemplate  →  defines the CRD kind + Rego logic (compiled once)
+       ↓
+  Constraint         →  an instance: sets scope, namespaces, parameters
+```
+
+The `ConstraintTemplate` registers a new Custom Resource Definition on the cluster (here: `DisallowLatestTag`). The `Constraint` is then an instance of that CRD with its match rules.
+
+---
+
+#### Manifest — `k8s/gatekeeper-disallow-latest.yaml`
+
+```yaml
+# ── 1. ConstraintTemplate — Rego logic + CRD schema ──────────
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: disallowlatesttag
+spec:
+  crd:
+    spec:
+      names:
+        kind: DisallowLatestTag
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            message:
+              type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package disallowlatesttag
+
+        # Block explicit :latest tag
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          image     := container.image
+          endswith(image, ":latest")
+          msg := sprintf(
+            "container '%v' uses image '%v' — the ':latest' tag is not allowed. Use an explicit version tag or digest.",
+            [container.name, image]
+          )
+        }
+
+        # Block images with no tag at all (defaults to :latest on pull)
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          image     := container.image
+          name_part := split(image, "/")[count(split(image, "/")) - 1]
+          not contains(name_part, ":")
+          msg := sprintf(
+            "container '%v' uses image '%v' with no tag — this defaults to ':latest'. Specify an explicit version tag or digest.",
+            [container.name, image]
+          )
+        }
+---
+# ── 2. Constraint — scope and enforcement ────────────────────
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: DisallowLatestTag
+metadata:
+  name: disallow-latest-tag
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+    excludedNamespaces:
+      - kube-system
+      - kyverno
+      - gatekeeper-system
+      - cert-manager
+```
+
+---
+
+#### Test results
+
+```bash
+# REJECTED — explicit :latest tag
+kubectl run gk-test-latest --image=nginx:latest --namespace=default ...
+```
+
+```
+Error from server (Forbidden): admission webhook "validation.gatekeeper.sh"
+denied the request: [disallow-latest-tag] container 'gk-test-latest' uses
+image 'nginx:latest' — the ':latest' tag is not allowed.
+Use an explicit version tag or digest.
+```
+
+```bash
+# REJECTED — no tag at all (defaults to :latest)
+kubectl run gk-test-notag --image=nginx --namespace=default ...
+```
+
+```
+Error from server (Forbidden): admission webhook "validation.gatekeeper.sh"
+denied the request: [disallow-latest-tag] container 'gk-test-notag' uses
+image 'nginx' with no tag — this defaults to ':latest'.
+Specify an explicit version tag or digest.
+```
+
+```bash
+# ALLOWED — explicit pinned tag
+kubectl run gk-test-pinned --image=nginx:1.27 --namespace=default ...
+# → pod/gk-test-pinned created
+```
+
+```bash
+kubectl get disallowlatesttag
+```
+
+```
+NAME                  ENFORCEMENT-ACTION   TOTAL-VIOLATIONS
+disallow-latest-tag   deny                 4
+```
+
+The `TOTAL-VIOLATIONS: 4` count comes from the **background audit**: Gatekeeper continuously scans the existing cluster state and surfaces existing violations in `ConstraintPodStatus` objects, even for resources that pre-date the policy.
+
+---
+
+#### Kyverno vs OPA Gatekeeper — comparison
+
+| Dimension | Kyverno | OPA Gatekeeper |
+|---|---|---|
+| **Policy language** | YAML (JMESPath / CEL expressions, `anyPattern`, `foreach`) | Rego (purpose-built logic language from OPA) |
+| **Objects per policy** | 1 — `ClusterPolicy` bundles match, exclude, and rules | 2 — `ConstraintTemplate` (Rego + CRD) + `Constraint` (instance) |
+| **Learning curve** | Low — YAML-native, readable by anyone who knows Kubernetes | High — Rego is a declarative query language with its own mental model |
+| **Auto-generation** | Yes — Pod rules automatically extend to Deployment, DaemonSet, StatefulSet via `autogen` | No — must write separate rules or use `expand.gatekeeper.sh` |
+| **Mutation** | Yes — `MutatingPolicy` can add defaults (e.g. inject labels) | Yes — via `Assign` / `AssignMetadata` mutation objects |
+| **Background audit** | Yes — `PolicyReport` and `ClusterPolicyReport` | Yes — built-in audit controller, results in `ConstraintPodStatus` |
+| **External data** | Via `ConfigMap` or HTTP call in Rego | Via `ExternalData` provider (HTTP) |
+| **Policy exceptions** | `PolicyException` object | `excludedNamespaces` in Constraint + CEL expressions |
+| **Expressiveness** | Sufficient for most security policies | Full Turing-complete logic — handles complex cross-resource queries |
+| **Ecosystem** | Kyverno Policy Library (100+ ready policies) | OPA Hub + Gatekeeper Policy Library |
+| **Error messages** | Auto-generated from `message` field | Fully custom — written in Rego with `sprintf` |
+| **Community** | CNCF Graduated | CNCF Graduated (OPA) |
+
+#### When to choose each
+
+**Kyverno** is the right default for most teams: one YAML object, no new language to learn, auto-gen covers Deployments automatically, and the built-in policy library covers the most common security controls. Policies read like Kubernetes manifests, which makes code review straightforward.
+
+**Gatekeeper** is the better choice when policy logic is complex — for example, cross-referencing two resource types, enforcing label taxonomy rules, or when the team already uses OPA for other systems (Terraform, microservice authz) and wants a single policy language across the stack. The two-object model and Rego syntax have a higher upfront cost but offer more power for non-trivial rules.
+
+For this portfolio, Kyverno covers all required policies (172–176) with less operational overhead. Gatekeeper's `disallow-latest-tag` rewrite demonstrates that both engines enforce the same semantics — the choice is an engineering trade-off, not a correctness question.
