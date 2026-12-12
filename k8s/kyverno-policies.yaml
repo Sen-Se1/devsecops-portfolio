@@ -1,0 +1,156 @@
+# ─────────────────────────────────────────────────────────────
+# 172 – Block images tagged :latest
+#        Rationale: :latest is mutable and non-reproducible.
+#        Every image must carry an explicit, pinnable tag.
+# ─────────────────────────────────────────────────────────────
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow Latest Tag
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      Images must not use the :latest tag. Use an explicit, versioned tag
+      or an immutable digest to guarantee reproducible deployments.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-image-tag
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Image must not use the ':latest' tag. Specify an explicit version tag or digest."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.image }}"
+                    operator: Equals
+                    value: "*:latest"
+---
+# ─────────────────────────────────────────────────────────────
+# 173 – Block privileged containers
+#        Rationale: privileged=true gives the container full
+#        host kernel access — equivalent to root on the node.
+# ─────────────────────────────────────────────────────────────
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-privileged-containers
+  annotations:
+    policies.kyverno.io/title: Disallow Privileged Containers
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Privileged containers have unrestricted access to the host kernel.
+      No container may set securityContext.privileged=true.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-privileged
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Containers must not set securityContext.privileged=true."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.securityContext.privileged || false }}"
+                    operator: Equals
+                    value: true
+          - list: "request.object.spec.initContainers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.securityContext.privileged || false }}"
+                    operator: Equals
+                    value: true
+---
+# ─────────────────────────────────────────────────────────────
+# 174 – Require runAsNonRoot=true
+#        Rationale: processes running as UID 0 inside a container
+#        can escape to the host if the container runtime has a
+#        vulnerability. Enforce a non-root UID at the pod level.
+# ─────────────────────────────────────────────────────────────
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-run-as-non-root
+  annotations:
+    policies.kyverno.io/title: Require runAsNonRoot
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      All pods must set securityContext.runAsNonRoot=true at either the
+      pod or container level to prevent processes from running as root.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-run-as-non-root
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Pod must set securityContext.runAsNonRoot=true (at pod or container level)."
+        anyPattern:
+          - spec:
+              securityContext:
+                runAsNonRoot: true
+          - spec:
+              containers:
+                - securityContext:
+                    runAsNonRoot: true
+---
+# ─────────────────────────────────────────────────────────────
+# 175 – Require CPU and memory requests AND limits on every container
+#        Rationale: missing requests break the scheduler; missing limits
+#        allow runaway processes to starve other workloads.
+# ─────────────────────────────────────────────────────────────
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-resource-requests-limits
+  annotations:
+    policies.kyverno.io/title: Require Resource Requests and Limits
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      Every container must declare CPU and memory requests and limits so
+      the scheduler can place pods correctly and prevent resource starvation.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-resources
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Every container must set resources.requests.cpu, resources.requests.memory, resources.limits.cpu and resources.limits.memory."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.resources.requests.cpu    || '' }}"
+                    operator: Equals
+                    value: ""
+                  - key: "{{ element.resources.requests.memory || '' }}"
+                    operator: Equals
+                    value: ""
+                  - key: "{{ element.resources.limits.cpu      || '' }}"
+                    operator: Equals
+                    value: ""
+                  - key: "{{ element.resources.limits.memory   || '' }}"
+                    operator: Equals
+                    value: ""

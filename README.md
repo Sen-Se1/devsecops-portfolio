@@ -2329,108 +2329,345 @@ The frontend has no egress rule to PostgreSQL. Traffic is dropped even though bo
 
 ---
 
-### 170. Cilium — NetworkPolicies avancées et observabilité eBPF
+## XXX. Policy as Code — Kyverno
 
-**Note:** Cilium requires replacing the cluster CNI. Installing it on the running production cluster would require a full reinstall with `--flannel-backend=none`. This section documents the architecture, the additional capabilities Cilium provides, and the exact commands to explore them on a dedicated test cluster.
+### 171. Installer Kyverno
 
-#### What Cilium adds over Flannel + Kubernetes NetworkPolicy
+**Objective:** Install Kyverno as a Kubernetes-native policy engine. Kyverno runs as an admission webhook and evaluates ClusterPolicy resources against every resource submitted to the API server.
 
-| Feature | Flannel + K8s NetworkPolicy | Cilium |
-|---|---|---|
-| L3/L4 filtering (IP, port) | yes | yes |
-| L7 filtering (HTTP method, path, gRPC) | no | yes |
-| DNS-based egress policy (`toFQDNs`) | no | yes |
-| Identity-based (not IP-based) | no | yes |
-| eBPF dataplane (no iptables) | no | yes |
-| Network flow observability (Hubble) | no | yes |
-| Hubble UI / Grafana dashboards | no | yes |
-
-#### Install Cilium on a fresh K3s cluster
+#### Add Helm repo and install
 
 ```bash
-# 1. Start K3s without Flannel
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="
-  --flannel-backend=none
-  --disable-network-policy
-  --cluster-cidr=10.100.0.0/16" sh -
+helm repo add kyverno https://kyverno.github.io/kyverno/
+helm repo update kyverno
 
-# 2. Install Cilium CLI
-curl -L --remote-name-all \
-  https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz
-tar xzvf cilium-linux-amd64.tar.gz && sudo mv cilium /usr/local/bin
-
-# 3. Deploy Cilium with Hubble enabled
-cilium install \
-  --set kubeProxyReplacement=strict \
-  --set hubble.relay.enabled=true \
-  --set hubble.ui.enabled=true
-
-# 4. Verify
-cilium status --wait
+helm install kyverno kyverno/kyverno \
+  --namespace kyverno \
+  --create-namespace \
+  --version 3.9.2 \
+  --set admissionController.replicas=1 \
+  --set backgroundController.replicas=1 \
+  --set cleanupController.replicas=1 \
+  --set reportsController.replicas=1 \
+  --set admissionController.resources.requests.cpu=100m \
+  --set admissionController.resources.requests.memory=128Mi \
+  --set admissionController.resources.limits.cpu=500m \
+  --set admissionController.resources.limits.memory=512Mi \
+  --set backgroundController.resources.requests.cpu=50m \
+  --set backgroundController.resources.requests.memory=64Mi \
+  --set backgroundController.resources.limits.cpu=200m \
+  --set backgroundController.resources.limits.memory=256Mi \
+  --set cleanupController.resources.requests.cpu=50m \
+  --set cleanupController.resources.requests.memory=64Mi \
+  --set cleanupController.resources.limits.cpu=100m \
+  --set cleanupController.resources.limits.memory=128Mi \
+  --set reportsController.resources.requests.cpu=50m \
+  --set reportsController.resources.requests.memory=64Mi \
+  --set reportsController.resources.limits.cpu=100m \
+  --set reportsController.resources.limits.memory=128Mi
 ```
 
-#### Cilium L7 NetworkPolicy example
+Single replica per controller keeps the memory footprint under 1 GB on the 2-CPU / 3.8 GB VM.
 
-Standard `NetworkPolicy` can only allow or deny TCP port 4000. Cilium's `CiliumNetworkPolicy` can restrict to specific HTTP methods and paths:
+#### Result
+
+```bash
+kubectl get pods -n kyverno
+```
+
+```
+NAME                                             READY   STATUS    RESTARTS   AGE
+kyverno-admission-controller-75c55c6475-c5czm    1/1     Running   0          33m
+kyverno-background-controller-66fc8fb85d-sm58b   1/1     Running   0          33m
+kyverno-cleanup-controller-7b476c746d-mtqjj      1/1     Running   0          33m
+kyverno-reports-controller-7c5d67ffbd-6d98b      1/1     Running   0          33m
+```
+
+**Four controllers, all Running:**
+
+| Controller | Role |
+|---|---|
+| admission-controller | Webhook that validates/mutates every incoming request |
+| background-controller | Evaluates existing resources against policies in the background |
+| cleanup-controller | Garbage-collects generated resources |
+| reports-controller | Aggregates PolicyReport and ClusterPolicyReport objects |
+
+---
+
+### 172. Policy — Interdire les images avec le tag :latest
+
+**Objective:** Block any Pod whose containers use `:latest`, which is mutable and breaks reproducibility. Containers must carry an explicit version tag or SHA digest.
+
+#### Manifest — `k8s/kyverno-policies.yaml` (policy 172)
 
 ```yaml
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
 metadata:
-  name: allow-frontend-to-api-l7
-  namespace: devsecops-portfolio
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow Latest Tag
+    policies.kyverno.io/severity: medium
 spec:
-  endpointSelector:
-    matchLabels:
-      app: api
-  ingress:
-    - fromEndpoints:
-        - matchLabels:
-            app: frontend
-      toPorts:
-        - ports:
-            - port: "4000"
-              protocol: TCP
-          rules:
-            http:
-              - method: GET
-                path: /api/health
-              - method: GET
-                path: /api/.*
-              - method: POST
-                path: /api/.*
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-image-tag
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Image must not use the ':latest' tag. Specify an explicit version tag or digest."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.image }}"
+                    operator: Equals
+                    value: "*:latest"
 ```
 
-Any request that is not a GET or POST to `/api/*` is blocked at layer 7, even from an allowed source pod.
+`validationFailureAction: Enforce` blocks the admission request immediately. `background: true` also evaluates already-running pods and surfaces violations in `PolicyReport` objects.
 
-#### Hubble network flow observability
+#### Test
 
 ```bash
-# Forward Hubble relay
-cilium hubble port-forward &
+# REJECTED — image uses :latest
+kubectl run test-latest --image=nginx:latest -n kyverno-test ...
+```
 
-# Watch all flows in the namespace in real time
-hubble observe --namespace devsecops-portfolio --follow
+```
+Error from server: admission webhook "validate.kyverno.svc-fail" denied the request:
+resource Pod/kyverno-test/test-latest was blocked due to the following policies
+disallow-latest-tag:
+  check-image-tag: 'validation failure: Image must not use the '':latest'' tag.
+  Specify an explicit version tag or digest.'
+```
 
-# Example output (allowed)
-# Dec 12 19:35:00 [devsecops-portfolio/frontend] -> [devsecops-portfolio/api]
-#   to-endpoint FORWARDED (TCP Flags: SYN)
-#   http GET /api/health => 200
+```bash
+# ALLOWED — explicit tag
+kubectl run test-pinned --image=nginx:1.27 -n kyverno-test ...
+# → pod/test-pinned created
+```
 
-# Example output (dropped)
-# Dec 12 19:35:01 [devsecops-portfolio/netshoot] -> [devsecops-portfolio/api]
-#   to-endpoint DROPPED (TCP Flags: SYN)
-#   Policy denied
+---
 
-# Filter only dropped flows
-hubble observe --namespace devsecops-portfolio --verdict DROPPED
+### 173. Policy — Interdire les conteneurs privilégiés
 
-# Open Hubble UI in browser
-cilium hubble ui
+**Objective:** Block any container that sets `securityContext.privileged=true`. A privileged container has full access to the host kernel — equivalent to running as root on the node itself.
+
+#### Manifest — `k8s/kyverno-policies.yaml` (policy 173)
+
+```yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-privileged-containers
+  annotations:
+    policies.kyverno.io/title: Disallow Privileged Containers
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-privileged
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Containers must not set securityContext.privileged=true."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.securityContext.privileged || false }}"
+                    operator: Equals
+                    value: true
+          - list: "request.object.spec.initContainers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.securityContext.privileged || false }}"
+                    operator: Equals
+                    value: true
+```
+
+The `|| false` default handles containers that do not set the field at all — avoiding a false positive when `privileged` is simply absent.
+
+#### Test
+
+```bash
+# REJECTED — privileged=true
+kubectl run test-privileged --image=nginx:1.27 -n kyverno-test \
+  --overrides='{"spec":{"containers":[{"securityContext":{"privileged":true},...}]}}'
+```
+
+```
+Error from server: admission webhook "validate.kyverno.svc-fail" denied the request:
+resource Pod/kyverno-test/test-privileged was blocked due to the following policies
+disallow-privileged-containers:
+  check-privileged: 'validation failure: Containers must not set securityContext.privileged=true.'
+```
+
+---
+
+### 174. Policy — Imposer runAsNonRoot
+
+**Objective:** Require every Pod to set `runAsNonRoot: true` — either at the pod-level `securityContext` or on each container individually — so processes never run as UID 0 inside the container.
+
+#### Manifest — `k8s/kyverno-policies.yaml` (policy 174)
+
+```yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-run-as-non-root
+  annotations:
+    policies.kyverno.io/title: Require runAsNonRoot
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-run-as-non-root
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Pod must set securityContext.runAsNonRoot=true (at pod or container level)."
+        anyPattern:
+          - spec:
+              securityContext:
+                runAsNonRoot: true
+          - spec:
+              containers:
+                - securityContext:
+                    runAsNonRoot: true
+```
+
+`anyPattern` accepts either form — pod-level or container-level — so teams have flexibility in how they express the constraint.
+
+#### Test
+
+```bash
+# REJECTED — runAsNonRoot not set anywhere
+kubectl run test-root --image=nginx:1.27 -n kyverno-test \
+  --overrides='{"spec":{"containers":[{"resources":{...}}]}}'
+```
+
+```
+Error from server: admission webhook "validate.kyverno.svc-fail" denied the request:
+resource Pod/kyverno-test/test-root was blocked due to the following policies
+require-run-as-non-root:
+  check-run-as-non-root: 'validation error: Pod must set securityContext.runAsNonRoot=true
+  (at pod or container level).
+  rule check-run-as-non-root[0] failed at path /spec/securityContext/runAsNonRoot/
+  rule check-run-as-non-root[1] failed at path /spec/containers/0/securityContext/'
+```
+
+---
+
+### 175. Policy — Imposer requests et limits
+
+**Objective:** Require every container to declare `cpu` and `memory` for both `requests` and `limits`. Missing requests break scheduler placement; missing limits allow runaway processes to starve adjacent workloads.
+
+#### Manifest — `k8s/kyverno-policies.yaml` (policy 175)
+
+```yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-resource-requests-limits
+  annotations:
+    policies.kyverno.io/title: Require Resource Requests and Limits
+    policies.kyverno.io/severity: medium
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-resources
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: "Every container must set resources.requests.cpu, resources.requests.memory, resources.limits.cpu and resources.limits.memory."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.resources.requests.cpu    || '' }}"
+                    operator: Equals
+                    value: ""
+                  - key: "{{ element.resources.requests.memory || '' }}"
+                    operator: Equals
+                    value: ""
+                  - key: "{{ element.resources.limits.cpu      || '' }}"
+                    operator: Equals
+                    value: ""
+                  - key: "{{ element.resources.limits.memory   || '' }}"
+                    operator: Equals
+                    value: ""
+```
+
+The `|| ''` default converts a missing field to an empty string, which is then matched against `""`. Any absent value triggers the denial.
+
+#### Test
+
+```bash
+# REJECTED — no resources block at all
+kubectl run test-no-resources --image=nginx:1.27 -n kyverno-test \
+  --overrides='{"spec":{"containers":[{"securityContext":{"runAsNonRoot":true}}],...}}'
+```
+
+```
+Error from server: admission webhook "validate.kyverno.svc-fail" denied the request:
+resource Pod/kyverno-test/test-no-resources was blocked due to the following policies
+require-resource-requests-limits:
+  check-resources: 'validation failure: Every container must set resources.requests.cpu,
+  resources.requests.memory, resources.limits.cpu and resources.limits.memory.'
+```
+
+```bash
+# ALLOWED — all four policies satisfied
+kubectl run test-compliant --image=nginx:1.27 -n kyverno-test \
+  --overrides='{
+    "spec":{
+      "containers":[{
+        "name":"test-compliant","image":"nginx:1.27",
+        "resources":{"requests":{"cpu":"50m","memory":"64Mi"},"limits":{"cpu":"100m","memory":"128Mi"}},
+        "securityContext":{"runAsNonRoot":true,"runAsUser":101,"allowPrivilegeEscalation":false}
+      }],
+      "securityContext":{"runAsNonRoot":true}
+    }}'
+# → pod/test-compliant created
+```
+
+---
+
+#### Final policy status
+
+```bash
+kubectl get clusterpolicies
+```
+
+```
+NAME                               ADMISSION   BACKGROUND   READY   AGE   VALIDATE   MESSAGE
+disallow-latest-tag                true        true         True    3m    1          Ready
+disallow-privileged-containers     true        true         True    3m    1          Ready
+require-resource-requests-limits   true        true         True    3m    1          Ready
+require-run-as-non-root            true        true         True    3m    1          Ready
 ```
 
 **Result:**
 
-- Sections 167-169 are fully implemented and verified on the production cluster using standard Kubernetes NetworkPolicy with Flannel as the CNI.
-- Cilium would add L7 HTTP filtering, DNS-based egress rules, identity-based segmentation, and Hubble real-time eBPF flow visibility — none of which require application changes.
-- The `CiliumNetworkPolicy` above is a direct complement to the existing `NetworkPolicy` objects.
+- Kyverno v1.19.2 runs as four controllers in the `kyverno` namespace, all healthy.
+- Four `ClusterPolicy` objects with `validationFailureAction: Enforce` are active across the entire cluster.
+- Every test violation was blocked at admission with a precise error message identifying the failing policy and rule.
+- The portfolio API and frontend Deployments already comply with all four policies: they use explicit image tags, no privileged containers, `runAsNonRoot: true`, and full resource requests/limits — zero violations.
