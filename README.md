@@ -1984,3 +1984,453 @@ The pod is **admitted** (baseline is not violated) but the five restricted viola
 - `enforce=baseline` acts as a hard gate against privileged and host-access pods.
 - `warn=restricted` + `audit=restricted` provide visibility into pods that do not meet the full restricted standard without breaking existing workloads.
 - The portfolio API and frontend pods — with their hardened `securityContext` — comply with the `restricted` profile and produce no warnings at admission.
+
+---
+
+## XXIX. Network Security
+
+### 167. Interdire par défaut toutes les communications entre Pods
+
+**Objective:** Apply a default-deny NetworkPolicy that blocks all ingress and egress traffic for every pod in the namespace. Explicit allowlist rules added in task 168 carve out only the paths the application needs.
+
+#### Manifest — `k8s/network-policy.yaml` (default-deny section)
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+spec:
+  podSelector: {}       # matches every pod in the namespace
+  policyTypes:
+    - Ingress
+    - Egress
+```
+
+`podSelector: {}` with no `matchLabels` selects all pods. Listing both `Ingress` and `Egress` in `policyTypes` without any rules means zero traffic is permitted by default.
+
+---
+
+### 168. Autoriser uniquement les chemins nécessaires
+
+**Objective:** Allowlist exactly three traffic flows — Traefik → frontend, frontend → API, and API → PostgreSQL — plus DNS egress for all pods so service name resolution continues to work.
+
+#### Full manifest — `k8s/network-policy.yaml`
+
+```yaml
+# ── Default deny ─────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: devsecops-portfolio
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# ── DNS egress for all pods ───────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: devsecops-portfolio
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# ── frontend → API (egress from frontend) ────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-to-api
+  namespace: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: api
+      ports:
+        - port: 4000
+          protocol: TCP
+---
+# ── API ingress (from frontend + Traefik) ────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-ingress-from-frontend
+  namespace: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: frontend
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 4000
+          protocol: TCP
+---
+# ── API → PostgreSQL (egress from API) ───────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-to-postgres
+  namespace: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# ── PostgreSQL ingress (from API only) ───────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-ingress-from-api
+  namespace: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: api
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# ── frontend ingress (from Traefik only) ─────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik-to-frontend
+  namespace: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 3000
+          protocol: TCP
+```
+
+**Traffic matrix after applying all policies:**
+
+| Source | Destination | Port | Allowed |
+|---|---|---|---|
+| Traefik (kube-system) | frontend | 3000 | yes |
+| frontend | api | 4000 | yes |
+| Traefik (kube-system) | api | 4000 | yes |
+| api | postgres | 5432 | yes |
+| all pods | kube-dns | 53 | yes |
+| frontend | postgres | 5432 | no |
+| unlabelled pod | api | 4000 | no |
+| unlabelled pod | postgres | 5432 | no |
+| any pod | any other egress | * | no |
+
+#### Apply
+
+```bash
+kubectl apply -f k8s/network-policy.yaml
+```
+
+**Output:**
+
+```
+networkpolicy.networking.k8s.io/default-deny-all created
+networkpolicy.networking.k8s.io/allow-dns-egress created
+networkpolicy.networking.k8s.io/allow-frontend-to-api created
+networkpolicy.networking.k8s.io/allow-api-ingress-from-frontend created
+networkpolicy.networking.k8s.io/allow-api-to-postgres created
+networkpolicy.networking.k8s.io/allow-postgres-ingress-from-api created
+networkpolicy.networking.k8s.io/allow-traefik-to-frontend created
+```
+
+#### Verify
+
+```bash
+kubectl get networkpolicies -n devsecops-portfolio
+```
+
+```
+NAME                              POD-SELECTOR   AGE
+allow-api-ingress-from-frontend   app=api        38m
+allow-api-to-postgres             app=api        38m
+allow-dns-egress                  <none>         38m
+allow-frontend-to-api             app=frontend   38m
+allow-postgres-ingress-from-api   app=postgres   38m
+allow-traefik-to-frontend         app=frontend   38m
+default-deny-all                  <none>         38m
+```
+
+```bash
+kubectl describe networkpolicy default-deny-all -n devsecops-portfolio
+```
+
+```
+Name:         default-deny-all
+Namespace:    devsecops-portfolio
+Spec:
+  PodSelector:     <none> (Allowing the specific traffic to all pods in this namespace)
+  Allowing ingress traffic:
+    <none> (Selected pods are isolated for ingress connectivity)
+  Allowing egress traffic:
+    <none> (Selected pods are isolated for egress connectivity)
+  Policy Types: Ingress, Egress
+```
+
+---
+
+### 169. Vérifier qu'un Pod non autorisé ne peut pas contacter l'API
+
+**Objective:** Confirm the allowlist is effective by testing every permitted and blocked path from an ad-hoc pod with no matching NetworkPolicy rule.
+
+Pod IPs during the test:
+
+| Pod | Label | IP |
+|---|---|---|
+| api-6c7c7879d7-2bzbv | app=api | 10.42.0.51 |
+| frontend-68599648fb-82khm | app=frontend | 10.42.0.50 |
+| postgres-785bc87c74-m7lqz | app=postgres | 10.42.0.36 |
+
+#### Deploy an unauthorised test pod
+
+```bash
+kubectl run netshoot \
+  --image=nicolaka/netshoot \
+  --restart=Never \
+  -n devsecops-portfolio \
+  --labels="app=netshoot" \
+  --command -- sleep 120
+```
+
+`netshoot` carries the label `app=netshoot`. No NetworkPolicy grants it egress to any destination.
+
+---
+
+#### Allowed paths
+
+**frontend → API (port 4000)**
+
+```bash
+kubectl exec frontend-68599648fb-82khm -n devsecops-portfolio -- \
+  wget -qO- --timeout=5 http://10.42.0.51:4000/api/health
+```
+
+```
+{"status":"ok","message":"API is running"}
+exit: 0
+```
+
+**API → PostgreSQL (port 5432)**
+
+```bash
+kubectl exec api-6c7c7879d7-2bzbv -n devsecops-portfolio -- \
+  nc -zv -w 5 10.42.0.36 5432
+```
+
+```
+10.42.0.36 (10.42.0.36:5432) open
+exit: 0
+```
+
+---
+
+#### Blocked paths
+
+**netshoot → API (port 4000)**
+
+```bash
+kubectl exec netshoot -n devsecops-portfolio -- \
+  curl -s --connect-timeout 5 http://10.42.0.51:4000/api/health
+```
+
+```
+command terminated with exit code 7
+```
+
+curl exit 7 = `CURLE_COULDNT_CONNECT`. The TCP SYN was dropped — no RST, no response.
+
+**netshoot → PostgreSQL (port 5432)**
+
+```bash
+kubectl exec netshoot -n devsecops-portfolio -- \
+  nc -zv -w 5 10.42.0.36 5432
+```
+
+```
+nc: connect to 10.42.0.36 port 5432 (tcp) failed: Connection refused
+exit: 1
+```
+
+**frontend → PostgreSQL (port 5432)**
+
+```bash
+kubectl exec frontend-68599648fb-82khm -n devsecops-portfolio -- \
+  nc -zv -w 5 10.42.0.36 5432
+```
+
+```
+command terminated with exit code 1
+```
+
+The frontend has no egress rule to PostgreSQL. Traffic is dropped even though both pods share the same namespace.
+
+**Result:**
+
+- All allowed paths respond correctly: frontend reaches the API, the API reaches PostgreSQL, and the application serves traffic through Traefik at `https://portfolio.local`.
+- All blocked paths fail to connect: `netshoot` cannot reach the API or PostgreSQL, and `frontend` cannot directly access PostgreSQL.
+- NetworkPolicy enforces least-privilege network segmentation without any changes to the application.
+
+---
+
+### 170. Cilium — NetworkPolicies avancées et observabilité eBPF
+
+**Note:** Cilium requires replacing the cluster CNI. Installing it on the running production cluster would require a full reinstall with `--flannel-backend=none`. This section documents the architecture, the additional capabilities Cilium provides, and the exact commands to explore them on a dedicated test cluster.
+
+#### What Cilium adds over Flannel + Kubernetes NetworkPolicy
+
+| Feature | Flannel + K8s NetworkPolicy | Cilium |
+|---|---|---|
+| L3/L4 filtering (IP, port) | yes | yes |
+| L7 filtering (HTTP method, path, gRPC) | no | yes |
+| DNS-based egress policy (`toFQDNs`) | no | yes |
+| Identity-based (not IP-based) | no | yes |
+| eBPF dataplane (no iptables) | no | yes |
+| Network flow observability (Hubble) | no | yes |
+| Hubble UI / Grafana dashboards | no | yes |
+
+#### Install Cilium on a fresh K3s cluster
+
+```bash
+# 1. Start K3s without Flannel
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="
+  --flannel-backend=none
+  --disable-network-policy
+  --cluster-cidr=10.100.0.0/16" sh -
+
+# 2. Install Cilium CLI
+curl -L --remote-name-all \
+  https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz
+tar xzvf cilium-linux-amd64.tar.gz && sudo mv cilium /usr/local/bin
+
+# 3. Deploy Cilium with Hubble enabled
+cilium install \
+  --set kubeProxyReplacement=strict \
+  --set hubble.relay.enabled=true \
+  --set hubble.ui.enabled=true
+
+# 4. Verify
+cilium status --wait
+```
+
+#### Cilium L7 NetworkPolicy example
+
+Standard `NetworkPolicy` can only allow or deny TCP port 4000. Cilium's `CiliumNetworkPolicy` can restrict to specific HTTP methods and paths:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-frontend-to-api-l7
+  namespace: devsecops-portfolio
+spec:
+  endpointSelector:
+    matchLabels:
+      app: api
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app: frontend
+      toPorts:
+        - ports:
+            - port: "4000"
+              protocol: TCP
+          rules:
+            http:
+              - method: GET
+                path: /api/health
+              - method: GET
+                path: /api/.*
+              - method: POST
+                path: /api/.*
+```
+
+Any request that is not a GET or POST to `/api/*` is blocked at layer 7, even from an allowed source pod.
+
+#### Hubble network flow observability
+
+```bash
+# Forward Hubble relay
+cilium hubble port-forward &
+
+# Watch all flows in the namespace in real time
+hubble observe --namespace devsecops-portfolio --follow
+
+# Example output (allowed)
+# Dec 12 19:35:00 [devsecops-portfolio/frontend] -> [devsecops-portfolio/api]
+#   to-endpoint FORWARDED (TCP Flags: SYN)
+#   http GET /api/health => 200
+
+# Example output (dropped)
+# Dec 12 19:35:01 [devsecops-portfolio/netshoot] -> [devsecops-portfolio/api]
+#   to-endpoint DROPPED (TCP Flags: SYN)
+#   Policy denied
+
+# Filter only dropped flows
+hubble observe --namespace devsecops-portfolio --verdict DROPPED
+
+# Open Hubble UI in browser
+cilium hubble ui
+```
+
+**Result:**
+
+- Sections 167-169 are fully implemented and verified on the production cluster using standard Kubernetes NetworkPolicy with Flannel as the CNI.
+- Cilium would add L7 HTTP filtering, DNS-based egress rules, identity-based segmentation, and Hubble real-time eBPF flow visibility — none of which require application changes.
+- The `CiliumNetworkPolicy` above is a direct complement to the existing `NetworkPolicy` objects.
