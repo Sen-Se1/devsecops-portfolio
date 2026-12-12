@@ -693,30 +693,30 @@ end
 #### `ansible/playbooks/provision-vm.yml` — 3 plays
 
 ```yaml
-# Play 1 — system baseline + SSH hardening
 - name: Bootstrap VM — system update and SSH hardening
   hosts: all
   become: true
-  tasks:
-    - name: Update apt cache and upgrade packages
-    - name: Install baseline packages (curl, git, htop…)
-    - name: Harden SSH — disable root login
-    - name: Harden SSH — disable password authentication
+  gather_facts: true
+  roles:
+    - role: baseline
 
-# Play 2 — Docker CE
 - name: Install Docker Engine
   hosts: all
   become: true
+  gather_facts: true
+  roles:
+    - role: docker
   tasks:
-    - name: Add Docker GPG key + repository
-    - name: Install docker-ce, docker-compose-plugin
-    - name: Enable and start Docker
     - name: Add vagrant user to docker group
+      ansible.builtin.user:
+        name: vagrant
+        groups: docker
+        append: true
 
-# Play 3 — K3s (via reusable role)
 - name: Install K3s
   hosts: all
   become: true
+  gather_facts: true
   roles:
     - role: k3s
 ```
@@ -742,3 +742,82 @@ vagrant ssh -- docker --version && kubectl get nodes
 - Play recap: `ok=29  changed=12  unreachable=0  failed=0`.
 - Inside the VM: Docker `29.10.2` and K3s `v1.37.3+k3s1`, node `devsecops-node` in `Ready` state.
 - The setup is fully reproducible — `vagrant destroy && vagrant up` rebuilds the entire stack from scratch.
+
+---
+
+## XXVIII. Kubernetes — Configuration de l'application
+
+### 147. Créer un ConfigMap pour la configuration non sensible
+
+**Objective:** Extract all non-sensitive environment variables from the frontend and API Deployments into dedicated `ConfigMap` resources, then reference them via `envFrom` so pods always read config from a single source.
+
+#### Manifest — `k8s/configmap.yaml`
+
+```yaml
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-config
+  namespace: devsecops-portfolio
+  labels:
+    app: frontend
+    project: devsecops-portfolio
+data:
+  NODE_ENV: "production"
+  NEXT_TELEMETRY_DISABLED: "1"
+  PORT: "3000"
+  HOSTNAME: "0.0.0.0"
+  API_URL: "http://api:4000"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+data:
+  NODE_ENV: "production"
+  API_PORT: "4000"
+```
+
+#### Deployments updated — `envFrom` replaces inline `env`
+
+Both Deployments now load their entire config from their respective ConfigMap:
+
+```yaml
+# frontend-deployment.yaml
+envFrom:
+  - configMapRef:
+      name: frontend-config
+
+# api-deployment.yaml
+envFrom:
+  - configMapRef:
+      name: api-config
+```
+
+#### Apply
+
+```bash
+kubectl apply -f k8s/configmap.yaml
+# configmap/frontend-config created
+# configmap/api-config created
+
+kubectl apply -f k8s/frontend-deployment.yaml
+kubectl apply -f k8s/api-deployment.yaml
+```
+
+#### Result
+
+![kubectl get configmap and describe — frontend-config and api-config](images/76-k8s-configmap.png)
+
+**Result:**
+
+- `frontend-config` holds 5 keys: `API_URL`, `HOSTNAME`, `NEXT_TELEMETRY_DISABLED`, `NODE_ENV`, `PORT`.
+- `api-config` holds 2 keys: `API_PORT`, `NODE_ENV`.
+- Both Deployments rolled out successfully — all 4 pods `Running` with `1/1` ready.
+- Config is now managed in one place: changing a value in the ConfigMap and restarting the pods is enough — no Deployment manifest edit required.

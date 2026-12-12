@@ -26,11 +26,9 @@ spec:
           ports:
             - containerPort: 4000
               protocol: TCP
-          env:
-            - name: NODE_ENV
-              value: "production"
-            - name: API_PORT
-              value: "4000"
+          envFrom:
+            - configMapRef:
+                name: api-config
           resources:
             requests:
               cpu: "100m"
