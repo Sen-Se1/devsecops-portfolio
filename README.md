@@ -1007,3 +1007,74 @@ kubectl exec postgres-785bc87c74-m7lqz -n devsecops-portfolio -- \
 - The headless Service (`clusterIP: None`) makes PostgreSQL reachable only within the cluster at `postgres.devsecops-portfolio.svc.cluster.local` — no external IP, no NodePort.
 - After deleting the pod and waiting for the Deployment to recreate it, the row inserted in the original pod was still present in the new pod — persistence confirmed.
 - The API Deployment now also references `postgres-secret` to inject `DATABASE_URL` via `envFrom`.
+
+---
+
+### 151 & 152. Créer un Ingress — `portfolio.local` et `portfolio.local/api`
+
+**Objective:** Expose the frontend at `http://portfolio.local` and the API at `http://portfolio.local/api` using the K3s built-in Traefik Ingress controller, accessible from the physical machine.
+
+#### Manifest — `k8s/ingress.yaml`
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: portfolio-ingress
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: portfolio.local
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 4000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80
+```
+
+#### Add `portfolio.local` to the physical machine's `/etc/hosts`
+
+```bash
+echo "192.168.122.115  portfolio.local" | sudo tee -a /etc/hosts
+```
+
+#### Apply and verify
+
+```bash
+kubectl apply -f k8s/ingress.yaml
+# ingress.networking.k8s.io/portfolio-ingress created
+
+kubectl get ingress -n devsecops-portfolio
+# NAME                CLASS     HOSTS             ADDRESS           PORTS   AGE
+# portfolio-ingress   traefik   portfolio.local   192.168.122.115   80      15s
+```
+
+#### Result
+
+![Ingress apply, get, describe and curl tests](images/79-k8s-ingress.png)
+![Ingress apply, get, describe and curl tests](images/80-interface.png)
+
+**Result:**
+
+- Traefik routes `portfolio.local/api/*` → `api:4000` (2 pod endpoints).
+- Traefik routes `portfolio.local/` → `frontend:80` (2 pod endpoints).
+- `curl http://portfolio.local` → HTTP `200`.
+- `curl http://portfolio.local/api/health` → `{"status":"ok","message":"API is running"}`.
+- `curl http://portfolio.local/api/projects` → full project list from the Express API.
+- The Ingress address `192.168.122.115` matches the K3s node IP where Traefik's `LoadBalancer` Service is bound.
