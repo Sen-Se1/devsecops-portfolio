@@ -3021,13 +3021,18 @@ kubectl exec -n vault vault-0 -- vault status
 ```
 
 ```
+Key             Value
+---             -----
 Seal Type       shamir
 Initialized     true
 Sealed          false
 Total Shares    1
 Threshold       1
 Version         1.17.2
+Build Date      2024-07-05T15:19:12Z
 Storage Type    inmem
+Cluster Name    vault-cluster-453cd51b
+Cluster ID      eb5701a1-eb7d-27c8-1148-4194daa1d271
 HA Enabled      false
 ```
 
@@ -3051,10 +3056,10 @@ kubectl exec -n vault vault-0 -- vault auth list
 ```
 
 ```
-Path           Type          Description
-----           ----          -----------
-kubernetes/    kubernetes    Kubernetes service account auth
-token/         token         Token-based credentials
+Path           Type          Accessor                    Description                Version
+----           ----          --------                    -----------                -------
+kubernetes/    kubernetes    auth_kubernetes_d971f1f4    n/a                        n/a
+token/         token         auth_token_6a2192af         token based credentials    n/a
 ```
 
 ---
@@ -3127,9 +3132,13 @@ kubectl exec -n vault vault-0 -- vault kv get secret/devsecops-portfolio/api
 secret/data/devsecops-portfolio/api
 
 ======= Metadata =======
-Key              Value
-created_time     2026-12-12T21:42:16Z
-version          2
+Key                Value
+---                -----
+created_time       2026-12-12T22:15:30.031229644Z
+custom_metadata    <nil>
+deletion_time      n/a
+destroyed          false
+version            4
 
 ============ Data ============
 Key                      Value
@@ -3146,10 +3155,23 @@ kubectl exec -n vault vault-0 -- vault read auth/kubernetes/role/devsecops-portf
 ```
 
 ```
-bound_service_account_names       [portfolio-sa]
-bound_service_account_namespaces  [devsecops-portfolio]
-policies                          [devsecops-portfolio-api]
-token_ttl                         1h
+Key                                         Value
+---                                         -----
+alias_name_source                           serviceaccount_uid
+bound_service_account_names                 [portfolio-sa]
+bound_service_account_namespace_selector    n/a
+bound_service_account_namespaces            [devsecops-portfolio]
+policies                                    [devsecops-portfolio-api]
+token_bound_cidrs                           []
+token_explicit_max_ttl                      0s
+token_max_ttl                               0s
+token_no_default_policy                     false
+token_num_uses                              0
+token_period                                0s
+token_policies                              [devsecops-portfolio-api]
+token_ttl                                   1h
+token_type                                  default
+ttl                                         1h
 ```
 
 **End-to-end authentication test from inside the cluster:**

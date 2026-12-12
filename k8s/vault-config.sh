@@ -1,15 +1,4 @@
 #!/bin/bash
-# ─────────────────────────────────────────────────────────────
-# vault-config.sh — idempotent Vault configuration script
-#
-# Usage (from the repo root on any machine with kubectl):
-#   chmod +x k8s/vault-config.sh
-#   k8s/vault-config.sh
-#
-# Copies a self-contained script into vault-0 and executes it
-# there, where the vault CLI is available.
-# No vault CLI installation required on the host.
-# ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
 VAULT_NAMESPACE="vault"
@@ -19,7 +8,6 @@ echo "▶ Checking ${VAULT_POD} pod ..."
 kubectl get pod "$VAULT_POD" -n "$VAULT_NAMESPACE" --no-headers \
   | awk '{print "  pod status: "$3}'
 
-# Write the inner script to a temp file, copy it into the pod, then run it
 INNER_SCRIPT=$(mktemp /tmp/vault-inner-XXXX.sh)
 trap "rm -f $INNER_SCRIPT" EXIT
 
