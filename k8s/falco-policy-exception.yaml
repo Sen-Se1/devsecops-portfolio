@@ -1,0 +1,24 @@
+# Falco needs to read host process metadata and load the modern eBPF probe,
+# which requires UID 0. The container is not privileged and only receives
+# BPF, PERFMON, SYS_RESOURCE and SYS_PTRACE (see falco-install-values.yaml).
+# This exception is scoped to the falco namespace and to the single
+# runAsNonRoot policy; resource limits and the pinned image still apply.
+apiVersion: kyverno.io/v2
+kind: PolicyException
+metadata:
+  name: falco-run-as-root
+  namespace: falco
+  labels:
+    project: devsecops-portfolio
+spec:
+  exceptions:
+    - policyName: require-run-as-non-root
+      ruleNames:
+        - check-run-as-non-root
+  match:
+    any:
+      - resources:
+          namespaces:
+            - falco
+          kinds:
+            - Pod

@@ -4001,3 +4001,435 @@ For this portfolio the three layers are complementary:
 2. **Floci Secrets Manager + ESO** demonstrates that the same operator can reconcile a second provider without changing the application.
 3. **Sealed Secrets** provides a Git-native path for static bootstrap secrets, with the ciphertext committed alongside the manifests.
 4. **Kubernetes Secrets** remain the final delivery mechanism consumed by the pods through `envFrom`.
+
+## XXXII. Sécurité Kubernetes continue
+
+Cette section ajoute trois couches complémentaires à la sécurité du cluster :
+
+- **Trivy Operator** scanne en continu les images des workloads et publie des ressources `VulnerabilityReport` natives Kubernetes.
+- **Trivy CLI** analyse les manifests du dépôt (`trivy config`) et l'état réel du cluster (`trivy k8s`) pour détecter les mauvaises configurations.
+- **Falco** surveille le comportement à l'exécution (appels système) et alerte sur les actions suspectes dans les conteneurs.
+
+L'ensemble reste dimensionné pour la VM K3s de laboratoire (2 vCPU / ~3,9 GiB) : un seul job de scan Trivy à la fois, un seul DaemonSet Falco, et des valeurs Helm épinglées dans `k8s/`.
+
+### 185. Installer Trivy Operator
+
+**Objective:** Install Trivy Operator so that Kubernetes workloads are scanned continuously and their vulnerabilities are exposed as `VulnerabilityReport` custom resources.
+
+#### 1. Add the Helm repository and install the operator
+
+```bash
+helm repo add aqua https://aquasecurity.github.io/helm-charts/
+helm repo update aqua
+
+helm install trivy-operator aqua/trivy-operator \
+  --namespace trivy-system \
+  --create-namespace \
+  --version 0.39.0 \
+  -f k8s/trivy-operator-values.yaml
+```
+
+The values file is intentionally small to fit the lab node:
+
+```yaml
+targetNamespaces: "devsecops-portfolio,floci,vault,external-secrets,reloader"
+
+operator:
+  replicas: 1
+  scanJobsConcurrentLimit: 1
+  scanJobTimeout: 10m
+  vulnerabilityScannerScanOnlyCurrentRevisions: true
+  sbomGenerationEnabled: false
+  clusterSbomCacheEnabled: false
+  configAuditScannerEnabled: false
+  rbacAssessmentScannerEnabled: false
+  infraAssessmentScannerEnabled: false
+  clusterComplianceEnabled: false
+  exposedSecretScannerEnabled: false
+  builtInTrivyServer: true
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+```
+
+Key choices:
+
+- **`targetNamespaces`** limits scanning to the portfolio workloads and the operators that serve them. Scanning every system namespace would multiply the number of jobs on a 2-vCPU node.
+- **`builtInTrivyServer: true`** keeps a single vulnerability database cache in a 5 GiB `local-path` PVC instead of downloading the database in every scan job.
+- **Only the vulnerability scanner is enabled.** Configuration, RBAC, infra and compliance scanning are covered by the Trivy CLI in task 187, so the operator does not create redundant jobs.
+- The operator and its scan jobs run as UID 65534 with a read-only root filesystem, no privilege escalation and all capabilities dropped, so they satisfy the Kyverno policies from section XXX.
+
+#### 2. Verify the installation
+
+```bash
+helm list -n trivy-system
+kubectl get pods -n trivy-system
+kubectl get crd | grep aquasecurity
+```
+
+Output:
+
+```text
+NAME          	NAMESPACE   	REVISION	UPDATED                                	STATUS  	CHART                	APP VERSION
+trivy-operator	trivy-system	1       	2026-12-13 10:56:32.793839263 +0100 CET	deployed	trivy-operator-0.39.0	0.37.0
+```
+
+```text
+NAME                              READY   STATUS    RESTARTS   AGE
+trivy-operator-77b95cc56f-bv94r   1/1     Running   0          8m16s
+trivy-server-0                    1/1     Running   0          35m
+```
+
+```text
+clustercompliancereports.aquasecurity.github.io                               Cluster      v1alpha1(storage)              2026-12-13T09:56:32Z
+clusterconfigauditreports.aquasecurity.github.io                              Cluster      v1alpha1(storage)              2026-12-13T09:56:32Z
+clusterinfraassessmentreports.aquasecurity.github.io                          Cluster      v1alpha1(storage)              2026-12-13T09:56:32Z
+clusterrbacassessmentreports.aquasecurity.github.io                           Cluster      v1alpha1(storage)              2026-12-13T09:56:32Z
+clustersbomreports.aquasecurity.github.io                                     Cluster      v1alpha1(storage)              2026-12-13T09:56:32Z
+clustervulnerabilityreports.aquasecurity.github.io                            Cluster      v1alpha1(storage)              2026-12-13T09:56:32Z
+configauditreports.aquasecurity.github.io                                     Namespaced   v1alpha1(storage)              2026-12-13T09:56:32Z
+exposedsecretreports.aquasecurity.github.io                                   Namespaced   v1alpha1(storage)              2026-12-13T09:56:32Z
+infraassessmentreports.aquasecurity.github.io                                 Namespaced   v1alpha1(storage)              2026-12-13T09:56:32Z
+rbacassessmentreports.aquasecurity.github.io                                  Namespaced   v1alpha1(storage)              2026-12-13T09:56:32Z
+sbomreports.aquasecurity.github.io                                            Namespaced   v1alpha1(storage)              2026-12-13T09:56:32Z
+vulnerabilityreports.aquasecurity.github.io                                   Namespaced   v1alpha1(storage)              2026-12-13T09:56:32Z
+```
+
+**Result:** the operator and its Trivy server are running, the 12 `aquasecurity.github.io` CRDs are installed, and the scan jobs are queued one at a time.
+
+### 186. Scanner les workloads et analyser les vulnérabilités
+
+**Objective:** List the vulnerability reports generated by Trivy Operator, identify the most exposed images and prioritise remediation.
+
+#### 1. Real output of `kubectl get vulnerabilityreports -A`
+
+```bash
+kubectl get vulnerabilityreports -A
+```
+
+```text
+NAMESPACE             NAME                                                       REPOSITORY                            TAG                                   SCANNER   AGE
+devsecops-portfolio   pod-vault-auth-test-vault-auth-test                        curlimages/curl                       8.11.0                                Trivy     33m
+devsecops-portfolio   replicaset-api-58fd6cfd5d-api                              sen5e1/devsecops-portfolio-api        sen5e1/devsecops-portfolio-api        Trivy     10m
+devsecops-portfolio   replicaset-frontend-68b895fb85-frontend                    sen5e1/devsecops-portfolio-frontend   sen5e1/devsecops-portfolio-frontend   Trivy     10m
+devsecops-portfolio   replicaset-postgres-785bc87c74-postgres                    library/postgres                      16-alpine                             Trivy     8m54s
+external-secrets      replicaset-56cbfcc7c9                                      external-secrets/external-secrets     v2.15.0                               Trivy     9m46s
+external-secrets      replicaset-external-secrets-74d84d48f7-external-secrets    external-secrets/external-secrets     v2.15.0                               Trivy     28m
+external-secrets      replicaset-external-secrets-webhook-65d7bb7fc5-webhook     external-secrets/external-secrets     v2.15.0                               Trivy     9m46s
+floci                 replicaset-floci-bf66cc8bc-floci                           floci/floci                           2.6.0                                 Trivy     33m
+reloader              replicaset-reloader-reloader-565b94f56-reloader-reloader   stakater/reloader                     v1.4.25                               Trivy     10m
+vault                 statefulset-vault-vault                                    hashicorp/vault                       1.17.2                                Trivy     30m
+```
+
+The `TAG` column shows the repository name for the API and frontend because those images are referenced by digest (`@sha256:...`) in the Deployment; Trivy reports the digest-pinned artifact without a separate tag.
+
+#### 2. Severity summary
+
+| Namespace | Image | Critical | High | Medium | Low |
+|---|---|---:|---:|---:|---:|
+| devsecops-portfolio | `curlimages/curl:8.11.0` (leftover `vault-auth-test` pod) | 2 | 13 | 1 | 3 |
+| devsecops-portfolio | `sen5e1/devsecops-portfolio-api` (digest-pinned) | 0 | 0 | 0 | 0 |
+| devsecops-portfolio | `sen5e1/devsecops-portfolio-frontend` (digest-pinned) | 0 | 0 | 0 | 0 |
+| devsecops-portfolio | `library/postgres:16-alpine` | 1 | 6 | 3 | 0 |
+| external-secrets | `external-secrets/external-secrets:v2.15.0` | 0 | 0 | 0 | 0 |
+| external-secrets | `external-secrets/external-secrets:v2.15.0` (previous ReplicaSet) | 0 | 0 | 0 | 0 |
+| external-secrets | `external-secrets/external-secrets:v2.15.0` (webhook) | 0 | 0 | 0 | 0 |
+| floci | `floci/floci:2.6.0` | 0 | 3 | 17 | 15 |
+| reloader | `stakater/reloader:v1.4.25` | 0 | 1 | 0 | 0 |
+| vault | `hashicorp/vault:1.17.2` | 3 | 30 | 23 | 8 |
+
+#### 3. Analysis of the main findings
+
+- **`hashicorp/vault:1.17.2` is the most exposed image:** 3 critical and 30 high findings. The critical ones are `CVE-2024-41110` (moby authorization bypass, fixed in Docker 23.0.15/25.0.6/26.1.5/27.1.1), `CVE-2025-68121` (Go `crypto/tls` certificate validation, fixed in Go 1.24.13/1.25.7/1.26.0-rc.3) and `CVE-2026-33186` (gRPC authz, fixed in gRPC 1.79.3). The image is pinned to `1.17.2` for the lab; in production Vault should be upgraded to a supported patched release.
+- **`library/postgres:16-alpine`:** 1 critical and 6 high findings, all in the bundled Go `stdlib` (`CVE-2025-68121`, `CVE-2026-32281`, `CVE-2026-33811`, `CVE-2026-39820`, etc.). The PostgreSQL server itself is not affected; the vulnerable components come from a Go binary embedded in the image. Rebuilding from a refreshed `postgres:16-alpine` digest resolves them.
+- **`floci/floci:2.6.0`:** 3 high, 17 medium and 15 low findings, mostly in the UBI/RHEL 9 base packages (`glibc`, `libxml2`, etc.). The Floci emulator is only used for the Secrets Manager demo and is not exposed outside the cluster; the image should still be refreshed when a newer release is available.
+- **`stakater/reloader:v1.4.25`:** 1 high finding, `CVE-2026-85280` in `go-openapi/swag/yamlutils` (YAML anchor/alias expansion leading to uncontrolled resource consumption). Upgrading Reloader to a release that embeds `swag` 0.27.1 or later fixes it.
+- **`curlimages/curl:8.11.0`:** 2 critical and 13 high findings. This image belongs to the stale `vault-auth-test` pod left in `Error` state by the earlier Vault authentication experiment. It is not part of the application and should be deleted.
+- **The portfolio's own images (`api`, `frontend`) and `external-secrets` are clean:** 0 findings across all severities. They use recent distroless/Alpine bases and are referenced by digest.
+
+**Result:** the scan gives a clear remediation order: remove the leftover debug pod, upgrade Vault, refresh the PostgreSQL base image, then Reloader and Floci. The application code images themselves introduce no known package vulnerability.
+
+### 187. Analyser les manifests et la configuration du cluster avec Trivy
+
+**Objective:** Use the Trivy CLI to audit the Kubernetes manifests stored in the repository and the live cluster configuration, then compare the findings with the controls already enforced by Kyverno and Gatekeeper.
+
+#### 1. Install a pinned Trivy CLI
+
+```bash
+cd /tmp
+curl -sSfL -o trivy.tar.gz \
+  https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+tar xzf trivy.tar.gz trivy
+sudo install -m 0755 trivy /usr/local/bin/trivy
+trivy --version
+```
+
+```text
+Version: 0.77.0
+```
+
+#### 2. Scan the repository manifests
+
+```bash
+cd /home/sense1/Desktop/devsecops-portfolio
+trivy config k8s/
+```
+
+Trivy detects 20 manifests. En agrégeant les lignes `Tests:` / `Failures:` produites pour chaque fichier, on obtient 752 tests et 50 échecs : **1 CRITICAL, 6 HIGH, 19 MEDIUM et 24 LOW**.
+
+```text
+┌────────────────────────────────────┬────────────┬───────────────────┐
+│               Target               │    Type    │ Misconfigurations │
+├────────────────────────────────────┼────────────┼───────────────────┤
+│ api-deployment.yaml                │ kubernetes │         3         │
+│ api-service.yaml                   │ kubernetes │         0         │
+│ configmap.yaml                     │ kubernetes │         2         │
+│ eso-floci.yaml                     │ kubernetes │         0         │
+│ eso-vault.yaml                     │ kubernetes │         0         │
+│ falco-policy-exception.yaml        │ kubernetes │         0         │
+│ floci.yaml                         │ kubernetes │         3         │
+│ frontend-deployment.yaml           │ kubernetes │         3         │
+│ frontend-service.yaml              │ kubernetes │         0         │
+│ gatekeeper-disallow-latest.yaml    │ kubernetes │         0         │
+│ hpa.yaml                           │ kubernetes │         0         │
+│ ingress.yaml                       │ kubernetes │         0         │
+│ kyverno-policies.yaml              │ kubernetes │         0         │
+│ network-policy.yaml                │ kubernetes │         0         │
+│ postgres.yaml                      │ kubernetes │        12         │
+│ rbac.yaml                          │ kubernetes │         1         │
+│ sealed-secret-demo.yaml            │ kubernetes │         0         │
+│ sealed-secrets-controller.yaml     │ kubernetes │         8         │
+│ test-non-compliant-deployment.yaml │ kubernetes │        18         │
+│ tls.yaml                           │ kubernetes │         0         │
+└────────────────────────────────────┴────────────┴───────────────────┘
+```
+
+Main findings:
+
+- **CRITICAL — `KSV-0041`:** the `secrets-unsealer` ClusterRole can manage `secrets`. It is required by the Sealed Secrets controller, but the permission is cluster-wide; in production it should be reduced to the specific namespaces and resources the controller needs.
+- **HIGH — `KSV-0014` (read-only root filesystem), `KSV-0118` (default security context / root):** concentrated in `postgres.yaml` and the intentionally non-compliant demo manifest. The official PostgreSQL image starts as root before dropping to the `postgres` user, so the Kubernetes security context does not express the runtime user.
+- **HIGH — `KSV-0017` (privileged container):** only in `test-non-compliant-deployment.yaml`, which is the deliberately bad manifest used to demonstrate Kyverno enforcement in section XXX. Its 18 findings are expected.
+- **MEDIUM — `KSV-0125` (untrusted registry):** the API, frontend, Floci and Sealed Secrets images come from Docker Hub. This reflects the lab's image hosting, not a misconfiguration of the cluster; in production the images would be mirrored to a private registry.
+- **MEDIUM — `KSV-01010` (sensitive content in ConfigMap):** Trivy flags `API_PORT` and `PORT` because the key names match its sensitive-data heuristics. These values are port numbers, not secrets, so this is a false positive.
+- **MEDIUM — `KSV-0113` (Role can manage secrets):** `portfolio-role` is allowed to manage secrets in `devsecops-portfolio`; this is needed by the External Secrets workflow but should be reviewed regularly.
+- **MEDIUM — `KSV-0037` (workload in `kube-system`):** the vendored Sealed Secrets manifest deploys its controller in `kube-system`. That is the upstream default and is documented in the Sealed Secrets section.
+
+#### 3. Scan the live cluster
+
+```bash
+trivy k8s --scanners misconfig --report summary --disable-node-collector
+```
+
+`--disable-node-collector` avoids scheduling the privileged node-collector job on the memory-constrained node; the API-resource assessment below is still complete.
+
+```text
+Summary Report for default
+==========================
+
+Workload Assessment
+┌─────────────────────┬─────────────────────────────────────────────┬────────────────────┐
+│      Namespace      │                  Resource                   │ Misconfigurations  │
+│                     │                                             ├───┬───┬───┬────┬───┤
+│                     │                                             │ C │ H │ M │ L  │ U │
+├─────────────────────┼─────────────────────────────────────────────┼───┼───┼───┼────┼───┤
+│ vault               │ StatefulSet/vault                           │   │ 1 │ 2 │ 6  │   │
+│ trivy-system        │ Deployment/trivy-operator                   │   │   │ 1 │ 1  │   │
+│ trivy-system        │ ConfigMap/trivy-operator-config             │   │ 1 │   │    │   │
+│ trivy-system        │ StatefulSet/trivy-server                    │   │   │ 2 │ 5  │   │
+│ reloader            │ Deployment/reloader-reloader                │   │   │ 1 │ 1  │   │
+│ kyverno             │ Job/kyverno-migrate-resources               │   │ 1 │ 1 │    │   │
+│ kyverno             │ ConfigMap/kyverno                           │   │   │ 1 │    │   │
+│ kyverno             │ Deployment/kyverno-cleanup-controller       │   │ 1 │ 1 │    │   │
+│ kyverno             │ Deployment/kyverno-background-controller    │   │ 1 │ 1 │    │   │
+│ kyverno             │ Deployment/kyverno-reports-controller       │   │ 1 │ 1 │    │   │
+│ kyverno             │ Deployment/kyverno-admission-controller     │   │ 1 │ 2 │ 1  │   │
+│ gatekeeper-system   │ Deployment/gatekeeper-audit                 │   │   │ 1 │ 2  │   │
+│ gatekeeper-system   │ ResourceQuota/gatekeeper-critical-pods      │   │   │   │ 1  │   │
+│ gatekeeper-system   │ Deployment/gatekeeper-controller-manager    │   │   │ 1 │ 2  │   │
+│ floci               │ Deployment/floci                            │   │   │ 1 │ 2  │   │
+│ falco               │ ConfigMap/falco                             │   │   │ 1 │    │   │
+│ falco               │ DaemonSet/falco                             │   │ 2 │ 7 │ 11 │   │
+│ external-secrets    │ Deployment/external-secrets                 │   │ 1 │ 1 │ 2  │   │
+│ external-secrets    │ Deployment/external-secrets-cert-controller │   │ 1 │ 1 │ 2  │   │
+│ external-secrets    │ Deployment/external-secrets-webhook         │   │ 1 │ 1 │ 2  │   │
+│ devsecops-portfolio │ Deployment/frontend                         │   │   │ 1 │ 2  │   │
+│ devsecops-portfolio │ Deployment/postgres                         │   │ 3 │ 3 │ 6  │   │
+│ devsecops-portfolio │ ConfigMap/frontend-config                   │   │   │ 1 │    │   │
+│ devsecops-portfolio │ Deployment/api                              │   │   │ 1 │ 2  │   │
+│ devsecops-portfolio │ ConfigMap/api-config                        │   │   │ 1 │    │   │
+│ devsecops-portfolio │ Pod/vault-auth-test                         │   │ 2 │ 3 │ 3  │   │
+│ cert-manager        │ Deployment/cert-manager                     │   │   │ 1 │ 6  │   │
+│ cert-manager        │ Deployment/cert-manager-cainjector          │   │   │ 1 │ 6  │   │
+│ cert-manager        │ Deployment/cert-manager-webhook             │   │   │ 1 │ 6  │   │
+└─────────────────────┴─────────────────────────────────────────────┴───┴───┴───┴────┴───┘
+Severities: C=CRITICAL H=HIGH M=MEDIUM L=LOW U=UNKNOWN
+```
+
+The infra assessment also scanned the `kube-system` components. The largest findings are on `DaemonSet/svclb-traefik` (6 high, 13 medium, 20 low), `Deployment/local-path-provisioner` (3 high, 5 medium, 10 low) and `Deployment/coredns` (1 high, 6 medium, 4 low), which are upstream K3s manifests with default security contexts. The portfolio Deployments are mostly medium/low because Kyverno already enforces non-root, resource limits and immutable tags.
+
+**Result:** `trivy config` gives a reproducible audit of the Git manifests, while `trivy k8s` confirms the same weaknesses at runtime. The remaining findings fall into three categories: (1) third-party charts that run as root or use default security contexts, (2) the intentionally non-compliant Kyverno demo, and (3) permissions that are required by Sealed Secrets/External Secrets but should be narrowed in production. No new critical issue was found in the portfolio application manifests.
+
+### 188. Installer Falco
+
+**Objective:** Install Falco as a runtime security agent that detects suspicious behaviour inside containers using the modern eBPF probe.
+
+#### 1. Add the Helm repository and install Falco
+
+```bash
+helm repo add falcosecurity https://falcosecurity.github.io/charts
+helm repo update falcosecurity
+
+helm install falco falcosecurity/falco \
+  --namespace falco \
+  --create-namespace \
+  --version 9.2.2 \
+  -f k8s/falco-install-values.yaml
+```
+
+The values file uses the modern eBPF driver in least-privileged mode:
+
+```yaml
+driver:
+  kind: modern_ebpf
+  loader:
+    enabled: false
+  modernEbpf:
+    leastPrivileged: true
+
+podSecurityContext:
+  runAsUser: 0
+  runAsGroup: 0
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+    add:
+      - BPF
+      - PERFMON
+      - SYS_RESOURCE
+      - SYS_PTRACE
+```
+
+Falco still needs UID 0 to load the eBPF probe and read host process metadata, but the container is **not privileged** and only receives the four capabilities above. The old `driver.kind=ebpf`/kernel-module path is avoided because it requires a privileged init container and a matching kernel header build.
+
+#### 2. Allow the Falco namespace in Kyverno
+
+The cluster-wide `require-run-as-non-root` policy would otherwise reject the Falco pod. Kyverno's PolicyException feature is disabled by default, so it must be enabled first — scoped to the `falco` namespace only:
+
+```bash
+helm upgrade kyverno kyverno/kyverno \
+  --namespace kyverno \
+  --version 3.9.2 \
+  --reuse-values \
+  --set features.policyExceptions.enabled=true \
+  --set features.policyExceptions.namespace=falco
+
+kubectl apply -f k8s/falco-policy-exception.yaml
+```
+
+The exception is deliberately narrow: it matches only Pods in `falco` and only the `require-run-as-non-root` policy/rule. The image tag, resource limits, no-privileged and no-`latest` policies still apply.
+
+#### 3. Verify the DaemonSet and the eBPF probe
+
+```bash
+helm list -n falco
+kubectl get ds -n falco
+kubectl logs -n falco -l app.kubernetes.io/name=falco | head -12
+```
+
+```text
+NAME 	NAMESPACE	REVISION	UPDATED                                	STATUS  	CHART      	APP VERSION
+falco	falco    	3       	2026-12-13 11:23:52.164224317 +0100 CET	deployed	falco-9.2.2	0.45.2
+```
+
+```text
+NAME    DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE   CONTAINERS   IMAGES
+falco   1         1         1       1            1           <none>          14m   falco        docker.io/falcosecurity/falco:0.45.2
+```
+
+```text
+Sun Dec 13 10:30:15 2026: The chosen syscall buffer dimension is: 8388608 bytes (8 MBs)
+Sun Dec 13 10:30:15 2026: Starting health webserver with threadiness 2, listening on 0.0.0.0:8765
+Sun Dec 13 10:30:15 2026: Loaded event sources: syscall
+Sun Dec 13 10:30:15 2026: Enabled event sources: syscall
+Sun Dec 13 10:30:15 2026: Opening 'syscall' source with modern BPF probe.
+Sun Dec 13 10:30:15 2026: One ring buffer every '2' CPUs.
+Sun Dec 13 10:30:15 2026: [libs]: Trying to open the right engine!
+Sun Dec 13 10:30:15 2026: [libs]: libpman: disabled BPF iterators (not running in the root PID namespace, or failed to determine it)
+```
+
+The `disabled BPF iterators` message is expected in this setup: the container is not in the host PID namespace, so Falco falls back to the ring-buffer probe without the optional BPF iterators. Event collection still works, as demonstrated in task 189.
+
+**Troubleshooting:** an earlier attempt with `runAsUser: 1000` failed at startup with:
+
+```text
+libpman: ring buffer map type is not supported (errno: 1 | message: Operation not permitted)
+```
+
+The modern eBPF probe needs UID 0 for the `BPF`/`PERFMON` map operations. Running as root with only the four capabilities (instead of `privileged: true`) is the least-privilege compromise.
+
+### 189. Déclencher un événement de démonstration et vérifier l'alerte Falco
+
+**Objective:** Trigger a suspicious runtime action in a real workload and prove that Falco detects it.
+
+#### 1. Open an interactive shell in the API container and try to read `/etc/shadow`
+
+```bash
+POD=$(kubectl get pod -n devsecops-portfolio -l app=api -o jsonpath='{.items[0].metadata.name}')
+
+script -qec "kubectl exec -it -n devsecops-portfolio $POD -- \
+  /bin/sh -c 'id; cat /etc/shadow 2>&1 | head -2'" /dev/null
+```
+
+Output in the container:
+
+```text
+uid=1001(nodejs) gid=1001(nodejs) groups=1001(nodejs),65533(nogroup)
+cat: can't open '/etc/shadow': Permission denied
+```
+
+The command uses a pseudo-terminal (`script -qec ... /dev/null`) so that `kubectl exec -it` really attaches a TTY; this is what Falco's shell rule inspects.
+
+#### 2. Read the Falco alert
+
+```bash
+kubectl logs -n falco -l app.kubernetes.io/name=falco --since=2m \
+  | grep -E "^[0-9]{2}:"
+```
+
+```text
+10:31:57.708904699: Notice A shell was spawned in a container with an attached terminal | evt_type=execve user=nodejs user_uid=1001 user_loginuid=-1 process=sh proc_exepath=/bin/busybox parent=containerd-shim command=sh -c id; cat /etc/shadow 2>&1 | head -2 terminal=34816 exe_flags=EXE_LOWER_LAYER container_id=39af2578e372 container_name=api container_image_repository=docker.io/sen5e1/devsecops-portfolio-api container_image_tag=latest k8s_pod_name=api-58fd6cfd5d-bp2nc k8s_ns_name=devsecops-portfolio
+```
+
+#### 3. Analysis
+
+- Falco raised the rule **“A shell was spawned in a container with an attached terminal”** with severity `Notice`.
+- The alert contains the full context needed for triage: namespace `devsecops-portfolio`, pod `api-58fd6cfd5d-bp2nc`, container `api`, image `docker.io/sen5e1/devsecops-portfolio-api`, user `nodejs` (UID 1001), parent process `containerd-shim`, and the exact command line.
+- The `/etc/shadow` read itself was denied by the container's file permissions because the API runs as UID 1001. This is defense in depth: the file is not readable, **and** the attempt to open an interactive shell was still detected by Falco. A root container would additionally trigger the `Read sensitive file untrusted` rule.
+- Because the alert includes `k8s_pod_name` and `k8s_ns_name`, it can be routed to a SIEM or `falcosidekick` without additional enrichment.
+
+**Result:** the runtime detection chain is operational. Falco sees real `execve` events through the modern eBPF probe, identifies the workload from Kubernetes metadata, and emits a structured alert for a shell spawned in a container.
+
+#### Bilan de la section
+
+| Task | Tool | Scope | Result |
+|---|---|---|---|
+| 185 | Trivy Operator `0.39.0` | 5 application namespaces | Operator, Trivy server and 12 CRDs running |
+| 186 | Trivy Operator | Image vulnerabilities | 10 reports; application images clean, third-party images to upgrade |
+| 187 | Trivy CLI `0.77.0` | `k8s/` manifests + live cluster | 50 manifest misconfigurations and a full workload/infra assessment |
+| 188 | Falco `9.2.2` (app `0.45.2`) | Modern eBPF runtime probe | DaemonSet `1/1` Ready under Kyverno enforcement |
+| 189 | Falco | Interactive shell in the API pod | Runtime alert captured with pod, namespace, user and command |
+
+The three layers answer different questions:
+
+1. **Trivy Operator** continuously answers *“which known vulnerabilities are present in the images I run?”*
+2. **Trivy CLI** answers *“are my manifests and my live cluster configured securely?”*
+3. **Falco** answers *“is something suspicious happening right now inside my containers?”*
+
+Together they cover the image, configuration and runtime dimensions of Kubernetes security, while Kyverno and Gatekeeper continue to prevent non-compliant resources from being admitted in the first place.
