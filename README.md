@@ -1,8 +1,8 @@
 # DevSecOps Portfolio
 
-## XXVI. Introduction à Kubernetes
+## XXVI. Introduction to Kubernetes
 
-### 137. Vérifier le cluster K3s
+### 137. Verify the K3s cluster
 
 **Objective:** Verify that the **K3s** Kubernetes cluster is running correctly by listing nodes and all pods across all namespaces.
 
@@ -28,7 +28,7 @@ kubectl get pods -A
 - All system pods (`coredns`, `traefik`, `metrics-server`, `local-path-provisioner`, etc.) are running successfully across the `kube-system` namespace.
 - The K3s cluster is operational and ready to host workloads.
 
-### 138. Créer un Namespace dédié au DevSecOps Portfolio
+### 138. Create a dedicated DevSecOps Portfolio Namespace
 
 **Objective:** Create a dedicated Kubernetes namespace `devsecops-portfolio` to isolate all portfolio workloads from the default and system namespaces.
 
@@ -74,7 +74,7 @@ kubectl config set-context --current --namespace=devsecops-portfolio
 
 ---
 
-### 139. Créer un Deployment pour le frontend Next.js
+### 139. Create a Deployment for the Next.js frontend
 
 **Objective:** Deploy the Next.js frontend application on the K3s cluster using a Kubernetes `Deployment` in the `devsecops-portfolio` namespace.
 
@@ -173,7 +173,7 @@ frontend-666fb7d49d-vb64x   1/1     Running   0          34s
 
 ---
 
-### 140. Créer un Deployment pour l'API Express
+### 140. Create a Deployment for the Express API
 
 **Objective:** Deploy the Express API on the K3s cluster using a Kubernetes `Deployment` in the `devsecops-portfolio` namespace.
 
@@ -270,7 +270,7 @@ frontend-666fb7d49d-vb64x   1/1     Running   0          3m40s
 
 ---
 
-### 141. Créer un Service pour le frontend
+### 141. Create a Service for the frontend
 
 **Objective:** Expose the frontend pods inside the cluster via a `ClusterIP` Service so other workloads (e.g. an Ingress) can reach the Next.js app.
 
@@ -310,7 +310,7 @@ service/frontend created
 
 ---
 
-### 142. Créer un Service pour l'API
+### 142. Create a Service for the API
 
 **Objective:** Expose the API pods inside the cluster via a `ClusterIP` Service so the frontend and other workloads can reach the Express API on port `4000`.
 
@@ -369,7 +369,7 @@ frontend   ClusterIP   10.43.195.15   <none>        80/TCP     41s
 
 ---
 
-### 143. Configurer le frontend pour communiquer avec l'API via le Service Kubernetes
+### 143. Configure the frontend to communicate with the API through the Kubernetes Service
 
 **Objective:** Inject the Kubernetes Service DNS address into the frontend Deployment so that `lib/api.ts` resolves `API_URL` to the in-cluster API Service instead of `localhost:4000`.
 
@@ -441,9 +441,9 @@ kubectl exec frontend-55dcf64967-fg24j -- wget -qO- http://api:4000/api/projects
 
 ---
 
-## XXVII. Kubernetes avec Ansible
+## XXVII. Kubernetes with Ansible
 
-### 144. Créer un rôle Ansible pour installer K3s automatiquement
+### 144. Create an Ansible role to install K3s automatically
 
 **Objective:** Write a reusable Ansible role that installs K3s on any Ubuntu VM, waits for the node to become `Ready`, and copies the kubeconfig for the target user.
 
@@ -633,7 +633,7 @@ ansible-playbook playbooks/install-k3s.yml
 
 ---
 
-### 145. Automatiser la création d'une VM avec Vagrant + Ansible
+### 145. Automate VM creation with Vagrant + Ansible
 
 **Objective:** Fully automate the provisioning of a VM with the complete stack — Ubuntu → SSH hardening → Docker → K3s — using a single `vagrant up` command backed by Ansible.
 
@@ -745,9 +745,9 @@ vagrant ssh -- docker --version && kubectl get nodes
 
 ---
 
-## XXVIII. Kubernetes — Configuration de l'application
+## XXVIII. Kubernetes — Application configuration
 
-### 147. Créer un ConfigMap pour la configuration non sensible
+### 147. Create a ConfigMap for non-sensitive configuration
 
 **Objective:** Extract all non-sensitive environment variables from the frontend and API Deployments into dedicated `ConfigMap` resources, then reference them via `envFrom` so pods always read config from a single source.
 
@@ -824,7 +824,7 @@ kubectl apply -f k8s/api-deployment.yaml
 
 ---
 
-### 148. Créer un Secret Kubernetes pour les valeurs sensibles de l'API
+### 148. Create a Kubernetes Secret for the API's sensitive values
 
 **Objective:** Store the API's sensitive AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) in a Kubernetes `Secret` so they are never hardcoded in manifests or ConfigMaps, and mount them into the API pods via `envFrom`.
 
@@ -872,7 +872,7 @@ envFrom:
 
 ---
 
-### 150. Déployer PostgreSQL avec un PersistentVolumeClaim
+### 150. Deploy PostgreSQL with a PersistentVolumeClaim
 
 **Objective:** Deploy PostgreSQL 16 in the `devsecops-portfolio` namespace backed by a `PersistentVolumeClaim`, prove that data survives pod deletion, and expose the database only via a **headless** Service (no virtual IP, unreachable from outside the cluster).
 
@@ -1010,7 +1010,7 @@ kubectl exec postgres-785bc87c74-m7lqz -n devsecops-portfolio -- \
 
 ---
 
-### 151 & 152. Créer un Ingress — `portfolio.local` et `portfolio.local/api`
+### 151 & 152. Create an Ingress — `portfolio.local` and `portfolio.local/api`
 
 **Objective:** Expose the frontend at `http://portfolio.local` and the API at `http://portfolio.local/api` using the K3s built-in Traefik Ingress controller, accessible from the physical machine.
 
@@ -1081,9 +1081,9 @@ kubectl get ingress -n devsecops-portfolio
 
 ---
 
-## XXIX. HTTPS et certificats
+## XXIX. HTTPS and certificates
 
-### 153. Installer cert-manager
+### 153. Install cert-manager
 
 **Objective:** Deploy cert-manager v1.21.3 in the cluster to automate TLS certificate lifecycle (issuance, renewal, rotation).
 
@@ -1102,7 +1102,7 @@ cert-manager-webhook-58fc97f776-j8vzl     1/1     Running   0          55s
 
 ---
 
-### 154. Créer un Issuer CA local et le certificat TLS
+### 154. Create a local CA Issuer and the TLS certificate
 
 **Objective:** Bootstrap a local CA using a self-signed ClusterIssuer, then issue a one-year TLS certificate for `portfolio.local` signed by that CA.
 
@@ -1179,7 +1179,7 @@ devsecops-portfolio   portfolio-tls   True    portfolio-tls-secret   portfolio-c
 
 ---
 
-### 155. Passer l'Ingress en HTTPS
+### 155. Switch the Ingress to HTTPS
 
 **Objective:** Update the Ingress to terminate TLS with the cert-manager-issued certificate, making `https://portfolio.local` the entry point for both the frontend and the API.
 
@@ -1238,7 +1238,7 @@ spec:
 
 ## XXVII. Health Checks, Resource Limits, and Autoscaling
 
-### 156. Vérifier l'état de l'API avec /api/health
+### 156. Verify the API status with /api/health
 
 **Objective:** Verify that the `/api/health` route exists and returns a successful response to serve as the health check endpoint for Kubernetes probes.
 
@@ -1262,7 +1262,7 @@ curl -sk https://portfolio.local/api/health
 
 ---
 
-### 157. Ajouter une readinessProbe au Deployment de l'API
+### 157. Add a readinessProbe to the API Deployment
 
 **Objective:** Configure a **readinessProbe** to ensure the API container is ready to accept traffic before Kubernetes routes requests to it.
 
@@ -1311,7 +1311,7 @@ curl -sk https://portfolio.local/api/health
 
 ---
 
-### 158. Ajouter une livenessProbe au Deployment de l'API
+### 158. Add a livenessProbe to the API Deployment
 
 **Objective:** Configure a **livenessProbe** to automatically restart the API container if it becomes unresponsive or stuck.
 
@@ -1409,7 +1409,7 @@ Conditions:
 
 ---
 
-### 159. Ajouter les ressources requests et limits pour le frontend et l'API
+### 159. Add resource requests and limits for the frontend and the API
 
 **Objective:** Configure CPU and memory resource **requests** (guaranteed allocation) and **limits** (maximum usage) to ensure stable performance, enable proper scheduling, and prevent resource starvation.
 
@@ -1520,7 +1520,7 @@ Conditions:
 
 ---
 
-### 160. Ajouter un HorizontalPodAutoscaler pour l'API
+### 160. Add a HorizontalPodAutoscaler for the API
 
 **Objective:** Automatically scale the number of API pod replicas based on CPU and memory utilization to handle variable traffic loads while maintaining performance and resource efficiency.
 
@@ -1618,9 +1618,9 @@ api-hpa   Deployment/api   cpu: 1%/70%, memory: 30%/80%   2         10        2 
 
 ---
 
-## XXVIII. Kubernetes Security et RBAC
+## XXVIII. Kubernetes Security and RBAC
 
-### 161. Créer un ServiceAccount pour l'application
+### 161. Create a ServiceAccount for the application
 
 **Objective:** Create a dedicated ServiceAccount so that application pods have an explicit, auditable identity instead of using the `default` account.
 
@@ -1642,7 +1642,7 @@ automountServiceAccountToken: false   # explicit opt-in only
 
 ---
 
-### 162. Créer un Role autorisant uniquement les actions nécessaires
+### 162. Create a Role granting only the necessary actions
 
 **Objective:** Apply the principle of least privilege by defining a Role that grants only the verbs the application actually needs.
 
@@ -1681,7 +1681,7 @@ No write permissions, no cluster-scoped access, no Deployment or Service control
 
 ---
 
-### 163. Créer un RoleBinding associant le Role au ServiceAccount
+### 163. Create a RoleBinding associating the Role with the ServiceAccount
 
 **Objective:** Bind the `portfolio-role` to `portfolio-sa` so the permissions take effect for pods using that ServiceAccount.
 
@@ -1722,7 +1722,7 @@ rolebinding.rbac.authorization.k8s.io/portfolio-rolebinding created
 
 ---
 
-### 164. Tester les permissions avec kubectl auth can-i
+### 164. Test permissions with kubectl auth can-i
 
 **Objective:** Verify that `portfolio-sa` can perform only the granted actions and is denied everything else.
 
@@ -1762,7 +1762,7 @@ kubectl auth can-i create services     --as=portfolio-sa  → no
 
 ---
 
-### 165. Configurer les conteneurs sans privilèges élevés
+### 165. Configure containers without elevated privileges
 
 **Objective:** Harden every container so it runs as a non-root user with the minimum Linux capabilities and no ability to escalate privileges.
 
@@ -1863,7 +1863,7 @@ kubectl get pod -n devsecops-portfolio -l app=api \
 
 ---
 
-### 166. Appliquer les Pod Security Standards sur le namespace
+### 166. Apply Pod Security Standards to the namespace
 
 **Objective:** Enforce Kubernetes Pod Security Standards (PSS) on the namespace to automatically block or warn on non-compliant pods.
 
@@ -1989,7 +1989,7 @@ The pod is **admitted** (baseline is not violated) but the five restricted viola
 
 ## XXIX. Network Security
 
-### 167. Interdire par défaut toutes les communications entre Pods
+### 167. Deny all Pod-to-Pod communication by default
 
 **Objective:** Apply a default-deny NetworkPolicy that blocks all ingress and egress traffic for every pod in the namespace. Explicit allowlist rules added in task 168 carve out only the paths the application needs.
 
@@ -2014,7 +2014,7 @@ spec:
 
 ---
 
-### 168. Autoriser uniquement les chemins nécessaires
+### 168. Allow only the necessary paths
 
 **Objective:** Allowlist exactly three traffic flows — Traefik → frontend, frontend → API, and API → PostgreSQL — plus DNS egress for all pods so service name resolution continues to work.
 
@@ -2226,7 +2226,7 @@ Spec:
 
 ---
 
-### 169. Vérifier qu'un Pod non autorisé ne peut pas contacter l'API
+### 169. Verify that an unauthorized Pod cannot contact the API
 
 **Objective:** Confirm the allowlist is effective by testing every permitted and blocked path from an ad-hoc pod with no matching NetworkPolicy rule.
 
@@ -2331,7 +2331,7 @@ The frontend has no egress rule to PostgreSQL. Traffic is dropped even though bo
 
 ## XXX. Policy as Code — Kyverno
 
-### 171. Installer Kyverno
+### 171. Install Kyverno
 
 **Objective:** Install Kyverno as a Kubernetes-native policy engine. Kyverno runs as an admission webhook and evaluates ClusterPolicy resources against every resource submitted to the API server.
 
@@ -2394,7 +2394,7 @@ kyverno-reports-controller-7c5d67ffbd-6d98b      1/1     Running   0          33
 
 ---
 
-### 172. Policy — Interdire les images avec le tag :latest
+### 172. Policy — Deny images with the :latest tag
 
 **Objective:** Block any Pod whose containers use `:latest`, which is mutable and breaks reproducibility. Containers must carry an explicit version tag or SHA digest.
 
@@ -2454,7 +2454,7 @@ kubectl run test-pinned --image=nginx:1.27 -n kyverno-test ...
 
 ---
 
-### 173. Policy — Interdire les conteneurs privilégiés
+### 173. Policy — Deny privileged containers
 
 **Objective:** Block any container that sets `securityContext.privileged=true`. A privileged container has full access to the host kernel — equivalent to running as root on the node itself.
 
@@ -2515,7 +2515,7 @@ disallow-privileged-containers:
 
 ---
 
-### 174. Policy — Imposer runAsNonRoot
+### 174. Policy — Enforce runAsNonRoot
 
 **Objective:** Require every Pod to set `runAsNonRoot: true` — either at the pod-level `securityContext` or on each container individually — so processes never run as UID 0 inside the container.
 
@@ -2572,7 +2572,7 @@ require-run-as-non-root:
 
 ---
 
-### 175. Policy — Imposer requests et limits
+### 175. Policy — Enforce requests and limits
 
 **Objective:** Require every container to declare `cpu` and `memory` for both `requests` and `limits`. Missing requests break scheduler placement; missing limits allow runaway processes to starve adjacent workloads.
 
@@ -2674,7 +2674,7 @@ require-run-as-non-root            true        true         True    3m    1     
 
 ---
 
-### 176. Tester un Deployment non conforme
+### 176. Test a non-compliant Deployment
 
 **Objective:** Submit a Deployment that intentionally violates all four Kyverno policies in a single manifest, verify that the admission webhook rejects it, and confirm that nothing was persisted to the cluster.
 
@@ -2770,7 +2770,7 @@ Error from server (NotFound): deployments.apps "non-compliant-app" not found
 
 ---
 
-### 177. OPA Gatekeeper — réécriture de disallow-latest-tag et comparaison avec Kyverno
+### 177. OPA Gatekeeper — rewriting disallow-latest-tag and comparison with Kyverno
 
 **Objective:** Rewrite the `disallow-latest-tag` policy using OPA Gatekeeper to understand its two-object model and Rego language, then compare the two engines on the dimensions that matter for a production choice.
 
@@ -2962,9 +2962,9 @@ For this portfolio, Kyverno covers all required policies (172–176) with less o
 
 ---
 
-## XXXI. Gestion avancée des secrets
+## XXXI. Advanced secret management
 
-### 178. Installer HashiCorp Vault
+### 178. Install HashiCorp Vault
 
 **Objective:** Deploy Vault inside the cluster as a secrets backend. Use dev mode for the lab (auto-unsealed, in-memory) with a fixed root token, so the focus stays on the secret management workflow rather than the operational unsealing ceremony.
 
@@ -3064,7 +3064,7 @@ token/         token         auth_token_6a2192af         token based credentials
 
 ---
 
-### 179. Stocker un secret de l'API dans Vault
+### 179. Store an API secret in Vault
 
 **Objective:** Store the API's sensitive credentials in Vault under a structured path, define a least-privilege policy granting the API service account read-only access, and bind the policy to `portfolio-sa` via a Kubernetes auth role. Verify the full flow: SA JWT → Vault token → secret retrieval.
 
@@ -3222,7 +3222,7 @@ Step 3: GET  /v1/secret/data/devsecops-portfolio/postgres
 
 ---
 
-### 180. Installer External Secrets Operator
+### 180. Install External Secrets Operator
 
 **Objective:** Install the External Secrets Operator (ESO) so that secrets stored in Vault or in Floci's Secrets Manager can be reconciled into native Kubernetes `Secret` objects without any manual `kubectl create secret` step.
 
@@ -3318,7 +3318,7 @@ The CRDs `ExternalSecret`, `SecretStore`, `ClusterSecretStore` and `PushSecret` 
 
 ---
 
-### 181. Synchroniser le secret Vault vers un Secret Kubernetes utilisé par l'API
+### 181. Synchronize the Vault secret to a Kubernetes Secret used by the API
 
 **Objective:** Create a `SecretStore` backed by Vault and an `ExternalSecret` that materialises the Vault KV entry `secret/devsecops-portfolio/api` into the existing `api-secret` Kubernetes Secret consumed by the API Deployment.
 
@@ -3456,7 +3456,7 @@ NODE_ENV=production
 
 ---
 
-### 182. Synchroniser également un secret depuis Secrets Manager de Floci
+### 182. Also synchronize a secret from Floci Secrets Manager
 
 **Objective:** Add a second backend to ESO — the AWS Secrets Manager emulator exposed by Floci — and materialise a secret from it as a native Kubernetes Secret consumed by the API.
 
@@ -3765,7 +3765,7 @@ kubectl exec -n devsecops-portfolio <api-pod> -- node -e \
 
 ---
 
-### 183. Tester Sealed Secrets
+### 183. Test Sealed Secrets
 
 **Objective:** Encrypt a Kubernetes Secret with Sealed Secrets so that only the ciphertext is committed to Git, while the in-cluster controller can decrypt it into a normal Kubernetes Secret.
 
@@ -3856,7 +3856,7 @@ s3cr3t-demo-token-2026
 
 ---
 
-### 184. Effectuer une rotation d'un secret et vérifier son actualisation dans l'application
+### 184. Rotate a secret and verify its refresh in the application
 
 **Objective:** Rotate the API credential in Vault, let ESO refresh the Kubernetes Secret, and have Reloader restart the API pods so the new value is actually used by the running application.
 
@@ -3969,7 +3969,7 @@ rotated-2026-EXAMPLE-AWS-SECRET-KEY
 
 ---
 
-### Comparaison — Secret Kubernetes, Vault + External Secrets et Sealed Secrets
+### Comparison — Kubernetes Secret, Vault + External Secrets and Sealed Secrets
 
 | Criterion | Kubernetes Secret (native) | Vault + External Secrets Operator | Sealed Secrets |
 |---|---|---|---|
@@ -4002,17 +4002,17 @@ For this portfolio the three layers are complementary:
 3. **Sealed Secrets** provides a Git-native path for static bootstrap secrets, with the ciphertext committed alongside the manifests.
 4. **Kubernetes Secrets** remain the final delivery mechanism consumed by the pods through `envFrom`.
 
-## XXXII. Sécurité Kubernetes continue
+## XXXII. Continuous Kubernetes Security
 
-Cette section ajoute trois couches complémentaires à la sécurité du cluster :
+This section adds three complementary layers to the cluster's security:
 
-- **Trivy Operator** scanne en continu les images des workloads et publie des ressources `VulnerabilityReport` natives Kubernetes.
-- **Trivy CLI** analyse les manifests du dépôt (`trivy config`) et l'état réel du cluster (`trivy k8s`) pour détecter les mauvaises configurations.
-- **Falco** surveille le comportement à l'exécution (appels système) et alerte sur les actions suspectes dans les conteneurs.
+- **Trivy Operator** continuously scans workload images and publishes Kubernetes-native `VulnerabilityReport` resources.
+- **Trivy CLI** analyzes the repository manifests (`trivy config`) and the cluster's actual state (`trivy k8s`) to detect misconfigurations.
+- **Falco** monitors runtime behavior (system calls) and alerts on suspicious actions inside containers.
 
-L'ensemble reste dimensionné pour la VM K3s de laboratoire (2 vCPU / ~3,9 GiB) : un seul job de scan Trivy à la fois, un seul DaemonSet Falco, et des valeurs Helm épinglées dans `k8s/`.
+The whole setup is sized for the lab K3s VM (2 vCPU / ~3.9 GiB): one Trivy scan job at a time, one Falco DaemonSet, and pinned Helm values in `k8s/`.
 
-### 185. Installer Trivy Operator
+### 185. Install Trivy Operator
 
 **Objective:** Install Trivy Operator so that Kubernetes workloads are scanned continuously and their vulnerabilities are exposed as `VulnerabilityReport` custom resources.
 
@@ -4100,7 +4100,7 @@ vulnerabilityreports.aquasecurity.github.io                                   Na
 
 **Result:** the operator and its Trivy server are running, the 12 `aquasecurity.github.io` CRDs are installed, and the scan jobs are queued one at a time.
 
-### 186. Scanner les workloads et analyser les vulnérabilités
+### 186. Scan workloads and analyze vulnerabilities
 
 **Objective:** List the vulnerability reports generated by Trivy Operator, identify the most exposed images and prioritise remediation.
 
@@ -4152,7 +4152,7 @@ The `TAG` column shows the repository name for the API and frontend because thos
 
 **Result:** the scan gives a clear remediation order: remove the leftover debug pod, upgrade Vault, refresh the PostgreSQL base image, then Reloader and Floci. The application code images themselves introduce no known package vulnerability.
 
-### 187. Analyser les manifests et la configuration du cluster avec Trivy
+### 187. Analyze manifests and cluster configuration with Trivy
 
 **Objective:** Use the Trivy CLI to audit the Kubernetes manifests stored in the repository and the live cluster configuration, then compare the findings with the controls already enforced by Kyverno and Gatekeeper.
 
@@ -4178,7 +4178,7 @@ cd /home/sense1/Desktop/devsecops-portfolio
 trivy config k8s/
 ```
 
-Trivy detects 20 manifests. En agrégeant les lignes `Tests:` / `Failures:` produites pour chaque fichier, on obtient 752 tests et 50 échecs : **1 CRITICAL, 6 HIGH, 19 MEDIUM et 24 LOW**.
+Trivy detects 20 manifests. Aggregating the `Tests:` / `Failures:` lines produced for each file gives 752 tests and 50 failures: **1 CRITICAL, 6 HIGH, 19 MEDIUM and 24 LOW**.
 
 ```text
 ┌────────────────────────────────────┬────────────┬───────────────────┐
@@ -4272,7 +4272,7 @@ The infra assessment also scanned the `kube-system` components. The largest find
 
 **Result:** `trivy config` gives a reproducible audit of the Git manifests, while `trivy k8s` confirms the same weaknesses at runtime. The remaining findings fall into three categories: (1) third-party charts that run as root or use default security contexts, (2) the intentionally non-compliant Kyverno demo, and (3) permissions that are required by Sealed Secrets/External Secrets but should be narrowed in production. No new critical issue was found in the portfolio application manifests.
 
-### 188. Installer Falco
+### 188. Install Falco
 
 **Objective:** Install Falco as a runtime security agent that detects suspicious behaviour inside containers using the modern eBPF probe.
 
@@ -4374,7 +4374,7 @@ libpman: ring buffer map type is not supported (errno: 1 | message: Operation no
 
 The modern eBPF probe needs UID 0 for the `BPF`/`PERFMON` map operations. Running as root with only the four capabilities (instead of `privileged: true`) is the least-privilege compromise.
 
-### 189. Déclencher un événement de démonstration et vérifier l'alerte Falco
+### 189. Trigger a demo event and verify the Falco alert
 
 **Objective:** Trigger a suspicious runtime action in a real workload and prove that Falco detects it.
 
@@ -4416,7 +4416,7 @@ kubectl logs -n falco -l app.kubernetes.io/name=falco --since=2m \
 
 **Result:** the runtime detection chain is operational. Falco sees real `execve` events through the modern eBPF probe, identifies the workload from Kubernetes metadata, and emits a structured alert for a shell spawned in a container.
 
-#### Bilan de la section
+#### Section summary
 
 | Task | Tool | Scope | Result |
 |---|---|---|---|
