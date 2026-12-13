@@ -335,14 +335,3 @@ frontend-57f9bccd46-npp9t   1/1     Running   0          2m32s
 ```
 
 **Result:** the release is back to the revision `1` state (two frontend replicas and two API replicas), and `helm history` keeps the full audit trail of install, upgrade and rollback.
-
-#### Section summary
-
-| Task | Command | Result |
-|---|---|---|
-| 190 | `helm version` / `helm list -A` | Helm `v3.22.2` installed and connected to the K3s cluster |
-| 191 | `helm lint helm/devsecops-portfolio` | `1 chart(s) linted, 0 chart(s) failed` |
-| 192 | `helm/devsecops-portfolio/values.yaml` | Images, tags, replicas, ingress and resources are configurable |
-| 193 | `helm install portfolio ./helm/devsecops-portfolio -n devsecops-portfolio` | Revision `1` deployed; 4 pods `Running`; HTTPS API healthy |
-| 194 | Edit `frontend.replicas: 3` + `helm upgrade` | Revision `2`; 3 frontend pods `Running` |
-| 195 | `helm rollback portfolio 1` + `helm history` | Revision `3` deployed from revision `1`; back to 2 frontend pods |
