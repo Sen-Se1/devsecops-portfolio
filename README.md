@@ -4415,21 +4415,3 @@ kubectl logs -n falco -l app.kubernetes.io/name=falco --since=2m \
 - Because the alert includes `k8s_pod_name` and `k8s_ns_name`, it can be routed to a SIEM or `falcosidekick` without additional enrichment.
 
 **Result:** the runtime detection chain is operational. Falco sees real `execve` events through the modern eBPF probe, identifies the workload from Kubernetes metadata, and emits a structured alert for a shell spawned in a container.
-
-#### Section summary
-
-| Task | Tool | Scope | Result |
-|---|---|---|---|
-| 185 | Trivy Operator `0.39.0` | 5 application namespaces | Operator, Trivy server and 12 CRDs running |
-| 186 | Trivy Operator | Image vulnerabilities | 10 reports; application images clean, third-party images to upgrade |
-| 187 | Trivy CLI `0.77.0` | `k8s/` manifests + live cluster | 50 manifest misconfigurations and a full workload/infra assessment |
-| 188 | Falco `9.2.2` (app `0.45.2`) | Modern eBPF runtime probe | DaemonSet `1/1` Ready under Kyverno enforcement |
-| 189 | Falco | Interactive shell in the API pod | Runtime alert captured with pod, namespace, user and command |
-
-The three layers answer different questions:
-
-1. **Trivy Operator** continuously answers *“which known vulnerabilities are present in the images I run?”*
-2. **Trivy CLI** answers *“are my manifests and my live cluster configured securely?”*
-3. **Falco** answers *“is something suspicious happening right now inside my containers?”*
-
-Together they cover the image, configuration and runtime dimensions of Kubernetes security, while Kyverno and Gatekeeper continue to prevent non-compliant resources from being admitted in the first place.
