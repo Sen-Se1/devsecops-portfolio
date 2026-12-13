@@ -335,3 +335,202 @@ frontend-57f9bccd46-npp9t   1/1     Running   0          2m32s
 ```
 
 **Result:** the release is back to the revision `1` state (two frontend replicas and two API replicas), and `helm history` keeps the full audit trail of install, upgrade and rollback.
+
+---
+
+## XXXIV. Kustomize
+
+### 196. Create the Kustomize base and overlays
+
+**Objective:** Split the frontend/API manifests into a reusable `base` and three environment overlays: `dev`, `staging` and `prod`.
+
+The structure is created at the repository root so the documented deployment command works unchanged:
+
+```text
+base/
+├── kustomization.yaml
+├── api-configmap.yaml
+├── api-deployment.yaml
+├── api-service.yaml
+├── frontend-configmap.yaml
+├── frontend-deployment.yaml
+└── frontend-service.yaml
+
+overlays/
+├── dev/
+│   ├── kustomization.yaml
+│   └── namespace.yaml
+├── staging/
+│   ├── kustomization.yaml
+│   └── namespace.yaml
+└── prod/
+    ├── kustomization.yaml
+    └── namespace.yaml
+```
+
+The base contains the stateless frontend and API layer: Deployments, Services and ConfigMaps. It keeps the same security settings as the Helm chart: non-root UID/GID `1001`, `RuntimeDefault` seccomp, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, all capabilities dropped, resource requests/limits, and no service account token mounted. The PostgreSQL Deployment and the application Secrets remain managed by the Helm release, so the Kustomize overlays stay focused on environment-specific values.
+
+Each overlay creates its own namespace and reuses the base:
+
+```yaml
+# overlays/dev/kustomization.yaml
+namespace: portfolio-dev
+
+resources:
+  - namespace.yaml
+  - ../../base
+```
+
+---
+
+### 197. Configure replicas per environment
+
+**Objective:** Use the Kustomize `replicas` transformer so each environment runs a different number of frontend and API pods.
+
+| Environment | Namespace | Frontend replicas | API replicas |
+|---|---|---:|---:|
+| DEV | `portfolio-dev` | 1 | 1 |
+| STAGING | `portfolio-staging` | 2 | 2 |
+| PROD | `portfolio-prod` | 3 | 3 |
+
+The DEV overlay contains:
+
+```yaml
+replicas:
+  - name: frontend
+    count: 1
+  - name: api
+    count: 1
+```
+
+STAGING uses `count: 2` for both Deployments, and PROD uses `count: 3` for both. All three overlays were validated by rendering them with `kubectl kustomize`:
+
+```bash
+for env in dev staging prod; do
+  kubectl kustomize "overlays/$env" >/dev/null && echo "$env: overlay OK"
+done
+```
+
+```text
+dev: overlay OK
+staging: overlay OK
+prod: overlay OK
+```
+
+The rendered Deployments have `replicas: 1` for DEV, `2` for STAGING and `3` for PROD.
+
+---
+
+### 198. Configure a different `API_URL` per environment
+
+**Objective:** Point the frontend to the API Service of its own namespace using a Kustomize patch on the `frontend-config` ConfigMap.
+
+| Environment | `API_URL` |
+|---|---|
+| DEV | `http://api.portfolio-dev.svc.cluster.local:4000` |
+| STAGING | `http://api.portfolio-staging.svc.cluster.local:4000` |
+| PROD | `http://api.portfolio-prod.svc.cluster.local:4000` |
+
+The DEV overlay applies a JSON 6902 patch:
+
+```yaml
+patches:
+  - target:
+      kind: ConfigMap
+      name: frontend-config
+    patch: |-
+      - op: replace
+        path: /data/API_URL
+        value: http://api.portfolio-dev.svc.cluster.local:4000
+```
+
+STAGING and PROD use the same patch with their own namespace in the DNS name. Because every environment has its own namespace and its own `api` Service, the fully qualified name always resolves to the correct API.
+
+The base value remains `http://api:4000`, so the overlay is the only place where the environment-specific API endpoint is defined.
+
+---
+
+### 199. Deploy the DEV environment
+
+**Objective:** Apply the DEV overlay and verify the namespace, replicas, ConfigMap and API connectivity.
+
+```bash
+kubectl apply -k overlays/dev
+```
+
+```text
+namespace/portfolio-dev created
+configmap/api-config created
+configmap/frontend-config created
+service/api created
+service/frontend created
+deployment.apps/api created
+deployment.apps/frontend created
+```
+
+```bash
+kubectl rollout status deployment/frontend -n portfolio-dev --timeout=180s
+kubectl rollout status deployment/api -n portfolio-dev --timeout=180s
+kubectl get pods -n portfolio-dev -o wide
+```
+
+```text
+deployment "frontend" successfully rolled out
+deployment "api" successfully rolled out
+
+NAME                        READY   STATUS    RESTARTS   AGE   IP            NODE     NOMINATED NODE   READINESS GATES
+api-5fd8db9984-x2tb6        1/1     Running   0          15s   10.42.0.127   ubuntu   <none>           <none>
+frontend-79df487566-jzf7p   1/1     Running   0          15s   10.42.0.128   ubuntu   <none>           <none>
+```
+
+![kubectl apply -k overlays/dev and the DEV pods](images/84-kustomize-dev.png)
+
+The overlay created exactly one frontend pod and one API pod, as required for DEV. The API URL was applied to the ConfigMap:
+
+```bash
+kubectl get cm frontend-config -n portfolio-dev \
+  -o jsonpath='{.data.API_URL}'
+```
+
+```text
+http://api.portfolio-dev.svc.cluster.local:4000
+```
+
+The frontend pod can resolve that URL and reach the API:
+
+```bash
+kubectl exec -n portfolio-dev deploy/frontend -- \
+  node -e "fetch('http://api.portfolio-dev.svc.cluster.local:4000/api/health').then(r=>r.text()).then(console.log)"
+```
+
+```text
+{"status":"ok","message":"API is running"}
+```
+
+Kyverno also accepted both workloads: the policy reports for the DEV Deployments and Pods show `4` passes and `0` failures.
+
+**Result:** the DEV environment is deployed in the `portfolio-dev` namespace with one frontend replica, one API replica, and an environment-specific `API_URL`.
+
+Only DEV was applied. The STAGING and PROD overlays are ready and validated with `kubectl kustomize`, but have not been deployed.
+
+---
+
+### 200. Compare Helm and Kustomize
+
+Both tools manage Kubernetes YAML, but they solve different problems:
+
+| Aspect | Helm | Kustomize |
+|---|---|---|
+| Configuration model | Go templates rendered with `values.yaml` | Plain YAML base plus overlays and patches |
+| Environment variation | Values files, `--set`, per-environment values | One overlay directory per environment |
+| Packaging | Versioned chart with dependencies and metadata | Directory composition, no package format |
+| Release tracking | Helm release, revisions and `helm history` | No release state; Kubernetes objects are applied directly |
+| Rollback | `helm rollback` restores a previous revision | Re-apply a previous Git revision, or restore with `kubectl` tooling |
+| Diffing | `helm diff` plugin or `helm get manifest` | `kubectl diff -k overlays/<env>` |
+| Reuse | Share a chart across teams and clusters | Reuse a base across overlays |
+| Secrets | Values or external secret operators | Patches/generators, ideally with an external secret manager |
+| Best fit | Application packaging, parameterization and release lifecycle | GitOps-friendly environment overlays without a template language |
+
+**Helm** is the better fit when the application is packaged as a reusable artifact and the release lifecycle matters: install, upgrade, rollback and history. **Kustomize** is the better fit when the manifests should stay as plain YAML and each environment is a small, reviewable overlay on a shared base.
+
+In this repository, Helm manages the main `devsecops-portfolio` release, while Kustomize provides isolated `portfolio-dev`, `portfolio-staging` and `portfolio-prod` environments without changing the Helm release.
