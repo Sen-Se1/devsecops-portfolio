@@ -534,3 +534,144 @@ Both tools manage Kubernetes YAML, but they solve different problems:
 **Helm** is the better fit when the application is packaged as a reusable artifact and the release lifecycle matters: install, upgrade, rollback and history. **Kustomize** is the better fit when the manifests should stay as plain YAML and each environment is a small, reviewable overlay on a shared base.
 
 In this repository, Helm manages the main `devsecops-portfolio` release, while Kustomize provides isolated `portfolio-dev`, `portfolio-staging` and `portfolio-prod` environments without changing the Helm release.
+
+---
+
+## XXXIX. GitOps avec Argo CD
+
+### 205. Installer Argo CD
+
+**Objective:** Deploy Argo CD on the K3s cluster as the GitOps engine. Argo CD continuously reconciles the cluster state against manifests stored in Git — any drift is detected and can be auto-corrected.
+
+#### Prerequisite — Kyverno namespace exemptions
+
+The Kyverno policies from task 175 (`require-resource-requests-limits`) apply cluster-wide. System tool namespaces are excluded so their internal Jobs and init containers aren't blocked. The exemption list in `k8s/kyverno-policies.yaml` covers:
+
+```
+kube-system, kyverno, gatekeeper-system, cert-manager,
+argocd, vault, falco, trivy-system, external-secrets, reloader
+```
+
+#### Helm values — `k8s/argocd-values.yaml`
+
+```yaml
+global:
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+
+configs:
+  params:
+    server.insecure: true   # TLS terminated at Traefik ingress
+
+controller:
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+server:
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 300m, memory: 256Mi }
+
+repoServer:
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 300m, memory: 256Mi }
+
+applicationSet:
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+
+notifications:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 100m, memory: 128Mi }
+
+redis:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+
+dex:
+  enabled: false   # local admin user only
+```
+
+#### Install
+
+```bash
+helm repo add argo https://argoproj.github.io/argo-helm
+helm repo update argo
+
+helm install argocd argo/argo-cd \
+  --namespace argocd \
+  --create-namespace \
+  --version 7.9.1 \
+  -f k8s/argocd-values.yaml
+```
+
+#### Result
+
+```bash
+kubectl get pods -n argocd
+```
+
+```
+NAME                                                READY   STATUS      RESTARTS   AGE
+argocd-application-controller-0                     1/1     Running     0          39s
+argocd-applicationset-controller-6ffd9d75b8-z8ht4   1/1     Running     0          40s
+argocd-notifications-controller-67d6bd9c58-94fsg    1/1     Running     0          40s
+argocd-redis-7775cb47d8-srtv5                       1/1     Running     0          40s
+argocd-redis-secret-init-492lw                      0/1     Completed   0          87s
+argocd-repo-server-869fc744b-8gtgt                  1/1     Running     0          40s
+argocd-server-6688dff5b8-4dk7h                      1/1     Running     0          40s
+```
+
+```bash
+helm list -n argocd
+```
+
+```
+NAME    NAMESPACE  REVISION  STATUS    CHART          APP VERSION
+argocd  argocd     1         deployed  argo-cd-7.9.1  v2.14.11
+```
+
+**Components:**
+
+| Pod | Role |
+|---|---|
+| `application-controller` | Watches cluster state and reconciles against Git |
+| `repo-server` | Clones Git repos, renders manifests (Helm, Kustomize, plain YAML) |
+| `server` | API server + Web UI |
+| `applicationset-controller` | Generates Applications from templates (multi-env, multi-cluster) |
+| `notifications-controller` | Sends sync/health alerts to Slack, email, etc. |
+| `redis` | Caches repo and app state for the controllers |
+
+#### Get the initial admin password
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath="{.data.password}" | base64 -d
+```
+
+#### Verify API health
+
+```bash
+kubectl -n argocd port-forward svc/argocd-server 8080:80 &
+curl http://localhost:8080/healthz      # → ok
+curl http://localhost:8080/api/version  # → {"Version":"v2.14.11+8283115",...}
+```
+
+**Result:**
+
+- Argo CD v2.14.11 deployed via Helm chart 7.9.1 in the `argocd` namespace.
+- Six components running: application-controller, repo-server, server, applicationset-controller, notifications-controller, redis.
+- Dex disabled — local `admin` account with the auto-generated initial password.
+- `server.insecure: true` configured so TLS can be terminated at the Traefik ingress layer.
+- API server health check returns `ok`, version endpoint confirms `v2.14.11`.
