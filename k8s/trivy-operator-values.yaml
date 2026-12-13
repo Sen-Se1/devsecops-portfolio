@@ -1,12 +1,3 @@
-# Trivy Operator — lab sizing for the 2-CPU / 3.8 GiB K3s VM.
-#
-# Only the vulnerability scanner is enabled: the configuration audit is
-# covered by the Trivy CLI scan (manifest + cluster), so the operator does
-# not create extra config-audit, RBAC, infra or compliance jobs.
-#
-# The built-in Trivy server keeps a single vulnerability database cache in a
-# PVC instead of downloading it in every scan job. Scan jobs run one at a
-# time to keep memory usage predictable.
 targetNamespaces: "devsecops-portfolio,floci,vault,external-secrets,reloader"
 
 operator:
@@ -23,8 +14,6 @@ operator:
   exposedSecretScannerEnabled: false
   builtInTrivyServer: true
 
-# The operator itself must satisfy the Kyverno policies: non-root and
-# explicit CPU/memory requests and limits.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65534
@@ -64,8 +53,6 @@ trivy:
       memory: 512Mi
 
 trivyOperator:
-  # Scan jobs are Pods created in the trivy-system namespace and are also
-  # subject to the cluster policies. Run them as an unprivileged user.
   scanJobPodTemplatePodSecurityContext:
     runAsNonRoot: true
     runAsUser: 65534

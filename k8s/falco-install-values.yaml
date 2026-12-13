@@ -1,12 +1,3 @@
-# Falco — runtime threat detection with the modern eBPF probe.
-#
-# The Falco image runs as root by default and privileged access is commonly
-# used for kernel-level probes. This deployment instead uses the modern eBPF
-# driver in its least-privileged mode: the container is not privileged and is
-# granted only BPF, PERFMON, SYS_RESOURCE and SYS_PTRACE. It still needs UID 0
-# to load the probe and read host process metadata; the cluster-wide Kyverno
-# runAsNonRoot policy is therefore exempted for this namespace with
-# k8s/falco-policy-exception.yaml.
 driver:
   kind: modern_ebpf
   loader:
@@ -14,9 +5,6 @@ driver:
   modernEbpf:
     leastPrivileged: true
 
-# falcoctl only installs the default ruleset at startup. The follow sidecar
-# is disabled: the lab does not need continuous rule updates and it keeps the
-# pod footprint and the attack surface smaller.
 falcoctl:
   artifact:
     install:
@@ -46,10 +34,6 @@ falcoctl:
     follow:
       enabled: false
 
-# Falco must run as root to load the modern eBPF probe and read host process
-# metadata. It is not privileged and only receives the four capabilities
-# below; the Kyverno runAsNonRoot policy is exempted for this namespace with
-# k8s/falco-policy-exception.yaml.
 podSecurityContext:
   runAsUser: 0
   runAsGroup: 0
