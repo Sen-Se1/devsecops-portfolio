@@ -1,13 +1,8 @@
-# Default values for the devsecops-portfolio chart.
-# Image tags are pinned to an immutable commit tag (not :latest) so the
-# Kyverno disallow-latest-tag policy keeps accepting the workloads.
-
 frontend:
   image:
     repository: sen5e1/devsecops-portfolio-frontend
     tag: "8baaab40cdaf0b1134dd3a33c5e7a11ea56867a3"
     pullPolicy: Always
-  # Number of frontend replicas.
   replicas: 2
   service:
     type: ClusterIP
@@ -32,7 +27,6 @@ api:
     repository: sen5e1/devsecops-portfolio-api
     tag: "8baaab40cdaf0b1134dd3a33c5e7a11ea56867a3"
     pullPolicy: Always
-  # Number of API replicas.
   replicas: 2
   service:
     type: ClusterIP
@@ -48,7 +42,6 @@ api:
   config:
     NODE_ENV: "production"
     API_PORT: "4000"
-  # Secrets created by the earlier Kubernetes tasks and kept outside the chart.
   secretRefs:
     - api-secret
     - postgres-secret
@@ -70,7 +63,6 @@ ingress:
       path: /
       pathType: Prefix
 
-# ServiceAccount created by the RBAC task (k8s/rbac.yaml).
 serviceAccount:
   name: portfolio-sa
 
