@@ -3222,8 +3222,6 @@ Step 3: GET  /v1/secret/data/devsecops-portfolio/postgres
 
 ---
 
-## XXXII. Gestion avancée des secrets — External Secrets, Floci et Sealed Secrets
-
 ### 180. Installer External Secrets Operator
 
 **Objective:** Install the External Secrets Operator (ESO) so that secrets stored in Vault or in Floci's Secrets Manager can be reconciled into native Kubernetes `Secret` objects without any manual `kubectl create secret` step.

@@ -1,9 +1,3 @@
-# Task 182 — synchronise a secret stored in Floci's Secrets Manager emulator.
-#
-# The AWS provider has no per-store endpoint field, so the ESO controller is
-# configured (Helm values, k8s/eso-install-values.yaml) with
-# AWS_SECRETSMANAGER_ENDPOINT pointing at the in-cluster Floci Service.
-# Credentials are the dummy values accepted by Floci.
 apiVersion: v1
 kind: Secret
 metadata:
