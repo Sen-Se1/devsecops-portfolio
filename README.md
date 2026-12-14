@@ -832,7 +832,9 @@ api        2/2     2            2           15h
 frontend   2/2     2            2           15h
 ```
 
-ArgoCD revision: `a014429439c7602c9f20ba09eabe4f68cd504de5`
+ArgoCD revision: `0b59bcdd07839887c3aaed4115ae82cc0c5d82cd`
+
+![ArgoCD — Synced/Healthy, frontend 2/2, before replica change](images/83-argocd-before-sync.png)
 
 #### Change — scale frontend from 2 → 3 replicas
 
@@ -845,13 +847,13 @@ In the `devsecops-portfolio-gitops` repo, edit `apps/devsecops-portfolio/fronten
 
 ```bash
 git add apps/devsecops-portfolio/frontend-deployment.yaml
-git commit -m "feat(208): scale frontend to 3 replicas for ArgoCD sync test"
+git commit -m "feat(208): scale frontend to 3 replicas — ArgoCD sync demo"
 git push
 ```
 
 ```
 To https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
-   a014429..8a01520  main -> main
+   0b59bcd..f15733c  main -> main
 ```
 
 #### ArgoCD detects and syncs
@@ -871,10 +873,10 @@ kubectl get application devsecops-portfolio -n argocd -o wide
 
 ```
 NAME                  SYNC STATUS   HEALTH STATUS   REVISION     PROJECT
-devsecops-portfolio   Synced        Healthy         8a01520...   default
+devsecops-portfolio   Synced        Healthy         f15733c...   default
 ```
 
-New revision `8a01520` matches the pushed commit exactly.
+New revision `f15733c` matches the pushed commit exactly.
 
 #### After — scaled state
 
@@ -901,9 +903,11 @@ frontend-677f994745-v62g6   1/1     Running   0          2m49s
 
 A third pod was created automatically — no `kubectl scale` or `kubectl apply` was run.
 
+![ArgoCD — Synced/Healthy, frontend 3/3, after replica change](images/84-argocd-after-sync.png)
+
 **Result:**
 
 - A single `git push` to the gitops repo triggered a full cluster reconciliation.
-- ArgoCD tracked the new commit SHA (`8a01520`) and updated the Deployment's replica count from 2 to 3.
+- ArgoCD tracked the new commit SHA (`f15733c`) and updated the Deployment's replica count from 2 to 3.
 - The `selfHeal: true` policy means any manual scale-down via `kubectl` would be immediately reverted to match the 3-replica state declared in Git.
 - The gitops repo is now the authoritative source for the cluster state — changes flow Git → ArgoCD → cluster, never the reverse.
