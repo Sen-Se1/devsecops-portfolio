@@ -1019,3 +1019,105 @@ Updated health status: Progressing → Healthy     ← 3 pods ready
 - `selfHeal: true` triggered an automatic re-sync — no `kubectl apply`, no `git push`, no human action.
 - The `frontend` Deployment was restored to 3 replicas exactly as declared in the gitops repo.
 - Any manual cluster edit — whether a scale, a label change, or a full resource deletion — is treated as drift and reverted. Git is the only valid way to change the cluster state.
+
+---
+
+### 210. Modifier la version de l'image dans le dépôt GitOps
+
+**Objective:** Update the API container image in the gitops repo and confirm that ArgoCD detects the change, rolls out the new image with a zero-downtime rolling update, and marks the application `Synced / Healthy`.
+
+#### Available image versions on Docker Hub
+
+| Tag | SHA digest | Built |
+|---|---|---|
+| `6e7293d2...` | `sha256:30ba4ecd...` | Dec 11 — **v1 (baseline)** |
+| `8baaab40...` | `sha256:d286504c...` | Dec 12 — **v2 (new version)** |
+
+---
+
+#### ① BEFORE — API running image v1
+
+The gitops repo references the Dec 11 build. ArgoCD reports `Synced / Healthy`, revision `7b66c93`.
+
+```
+IMAGE: sen5e1/devsecops-portfolio-api:6e7293d20e6ac26f9837274036eeb2207f54f812
+```
+
+![ArgoCD — Synced/Healthy, API image v1 (6e7293d2)](images/88-argocd-image-before.png)
+
+---
+
+#### Change — update image tag in gitops repo
+
+In `devsecops-portfolio-gitops`, edit `apps/devsecops-portfolio/api-deployment.yaml`:
+
+```diff
+-          image: sen5e1/devsecops-portfolio-api:6e7293d20e6ac26f9837274036eeb2207f54f812
++          image: sen5e1/devsecops-portfolio-api:8baaab40cdaf0b1134dd3a33c5e7a11ea56867a3
+```
+
+```bash
+git add apps/devsecops-portfolio/api-deployment.yaml
+git commit -m "feat(210): upgrade api image 6e7293d2 → 8baaab40 (Dec 12 build)"
+git push
+```
+
+```
+To https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+   7b66c93..5d06c40  main -> main
+```
+
+---
+
+#### ArgoCD detects the image change and rolls out
+
+```bash
+kubectl annotate application devsecops-portfolio -n argocd \
+  argocd.argoproj.io/refresh=hard --overwrite
+```
+
+ArgoCD detects that `spec.template.spec.containers[0].image` differs from the live cluster state and triggers a rolling update:
+
+- New pods are created with the `8baaab40` image.
+- Old pods (`6e7293d2`) are terminated only after the new ones pass readiness probes.
+- The Deployment transitions: `Healthy → Progressing → Healthy`.
+
+```bash
+kubectl rollout status deployment/api -n devsecops-portfolio
+# → deployment "api" successfully rolled out
+```
+
+---
+
+#### ② AFTER — API running image v2
+
+ArgoCD reports `Synced / Healthy`, revision `5d06c40`. Both API pods carry the new image.
+
+```
+IMAGE: sen5e1/devsecops-portfolio-api:8baaab40cdaf0b1134dd3a33c5e7a11ea56867a3
+```
+
+```bash
+kubectl get pods -n devsecops-portfolio -l app=api \
+  -o custom-columns="NAME:.metadata.name,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready"
+```
+
+```
+NAME                   IMAGE                                            READY
+api-67d454446f-5bpzr   sen5e1/devsecops-portfolio-api:8baaab40...      true
+api-67d454446f-zxpwc   sen5e1/devsecops-portfolio-api:8baaab40...      true
+```
+
+```bash
+curl -sk https://portfolio.local/api/health
+# → {"status":"ok","message":"API is running"}
+```
+
+![ArgoCD — Synced/Healthy, API image v2 (8baaab40) deployed](images/89-argocd-image-after.png)
+
+**Result:**
+
+- Updating one field (`image`) in the gitops repo triggered a full rolling update.
+- ArgoCD tracked the new commit SHA (`5d06c40`) and replaced the two API pods with zero downtime.
+- The API health endpoint continued responding throughout the rollout.
+- The GitOps workflow for image upgrades is: build → push → update tag in gitops repo → ArgoCD handles the rest. No `kubectl set image`, no `kubectl apply`, no direct cluster access.
