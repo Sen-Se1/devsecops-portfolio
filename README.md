@@ -911,3 +911,111 @@ A third pod was created automatically — no `kubectl scale` or `kubectl apply` 
 - ArgoCD tracked the new commit SHA (`f15733c`) and updated the Deployment's replica count from 2 to 3.
 - The `selfHeal: true` policy means any manual scale-down via `kubectl` would be immediately reverted to match the 3-replica state declared in Git.
 - The gitops repo is now the authoritative source for the cluster state — changes flow Git → ArgoCD → cluster, never the reverse.
+
+---
+
+### 209. Self-healing — Argo CD détecte et corrige la dérive manuelle
+
+**Objective:** Demonstrate ArgoCD's `selfHeal` behaviour: introduce drift by editing the cluster directly with `kubectl`, then confirm that ArgoCD detects the divergence from Git and restores the declared state without any human action.
+
+#### Configuration that enables self-healing
+
+In `k8s/argocd-app.yaml`:
+
+```yaml
+syncPolicy:
+  automated:
+    prune: false
+    selfHeal: true     # ← reverts any manual cluster change that diverges from Git
+  syncOptions:
+    - ServerSideApply=true   # ← makes the revert sub-second
+```
+
+`selfHeal: true` instructs the application controller to re-sync immediately whenever it detects that the live cluster state diverges from the Git-declared state. `ServerSideApply` makes the revert atomic and near-instant.
+
+---
+
+#### ① BEFORE — cluster matches Git
+
+ArgoCD reports `Synced / Healthy`. The `frontend` Deployment has 3 replicas — matching the value declared in `apps/devsecops-portfolio/frontend-deployment.yaml` on the `main` branch.
+
+```bash
+kubectl get deployment frontend -n devsecops-portfolio
+# NAME       DESIRED   READY
+# frontend   3         3       ← Git = cluster
+```
+
+![ArgoCD — Synced/Healthy, frontend 3/3, before manual edit](images/85-argocd-selfheal-before.png)
+
+---
+
+#### ② DRIFT — manual scale bypasses Git
+
+```bash
+kubectl scale deployment frontend \
+  --replicas=1 \
+  -n devsecops-portfolio
+```
+
+This change is made **directly against the cluster**, not through Git. It contradicts what Git declares (`replicas: 3`).
+
+ArgoCD detects the divergence in under one second and transitions:
+
+```
+Synced  →  OutOfSync  (drift detected)
+Healthy →  Degraded   (fewer replicas than desired)
+```
+
+The Kubernetes event log confirms the transition:
+
+```
+Updated sync status:   Synced → OutOfSync
+Updated health status: Healthy → Progressing
+```
+
+![ArgoCD — OutOfSync/Degraded, frontend DESIRED=1, drift detected](images/86-argocd-selfheal-drift.png)
+
+---
+
+#### ③ HEALED — ArgoCD restores Git state automatically
+
+Without any human intervention, ArgoCD immediately re-applies the Git manifest using `ServerSideApply` and restores `replicas: 3`:
+
+```
+OutOfSync  →  Synced   (self-heal applied)
+Progressing → Healthy  (3 pods running)
+```
+
+```bash
+kubectl get deployment frontend -n devsecops-portfolio
+# NAME       DESIRED   READY
+# frontend   3         3       ← restored by ArgoCD
+```
+
+The full cycle — drift detection + revert — completes in **under 1 second**.
+
+![ArgoCD — Synced/Healthy, frontend 3/3, self-healed](images/87-argocd-selfheal-after.png)
+
+---
+
+#### Event timeline
+
+```bash
+kubectl get events -n argocd --sort-by='.lastTimestamp' \
+  --field-selector reason=ResourceUpdated | tail -6
+```
+
+```
+Updated sync status:   Synced      → OutOfSync   ← drift detected
+Updated health status: Healthy     → Progressing ← rollout started
+Updated sync status:   OutOfSync   → Synced      ← self-heal applied
+Updated health status: Progressing → Healthy     ← 3 pods ready
+```
+
+**Result:**
+
+- `kubectl scale --replicas=1` introduced drift in the live cluster.
+- ArgoCD detected the divergence from Git in under 1 second.
+- `selfHeal: true` triggered an automatic re-sync — no `kubectl apply`, no `git push`, no human action.
+- The `frontend` Deployment was restored to 3 replicas exactly as declared in the gitops repo.
+- Any manual cluster edit — whether a scale, a label change, or a full resource deletion — is treated as drift and reverted. Git is the only valid way to change the cluster state.
