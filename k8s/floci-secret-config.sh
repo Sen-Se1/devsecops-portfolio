@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Creates (or updates) the secret consumed by External Secrets Operator from
-# Floci's Secrets Manager emulator (task 182).
-#
-# The Floci image does not ship a shell or the AWS CLI, so the script opens a
-# short-lived port-forward and talks to the emulator from the host.
 set -euo pipefail
 
 NAMESPACE="floci"

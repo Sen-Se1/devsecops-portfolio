@@ -1,6 +1,3 @@
-# 207 — ArgoCD Application: devsecops-portfolio
-# Watches https://github.com/Sen-Se1/devsecops-portfolio-gitops
-# and auto-syncs the devsecops-portfolio namespace on every push to main.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -29,9 +26,6 @@ spec:
     syncOptions:
       - CreateNamespace=false
       - ServerSideApply=true
-
-  # Ignore Deployment .status diffs — ArgoCD v2.14 schema does not
-  # declare .status.terminatingReplicas (added in K8s 1.37).
   ignoreDifferences:
     - group: apps
       kind: Deployment

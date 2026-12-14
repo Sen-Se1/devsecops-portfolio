@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Task 184 — rotate a Vault-held credential and verify the refresh chain:
-#
-#   Vault KV -> ExternalSecret (<= refreshInterval) -> Kubernetes Secret
-#            -> Reloader rolling restart -> new API pods read the new value.
 set -euo pipefail
 
 NAMESPACE="devsecops-portfolio"
