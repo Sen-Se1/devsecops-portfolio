@@ -675,3 +675,235 @@ curl http://localhost:8080/api/version  # → {"Version":"v2.14.11+8283115",...}
 - Dex disabled — local `admin` account with the auto-generated initial password.
 - `server.insecure: true` configured so TLS can be terminated at the Traefik ingress layer.
 - API server health check returns `ok`, version endpoint confirms `v2.14.11`.
+
+---
+
+### 206. Créer le dépôt GitOps devsecops-portfolio-gitops
+
+**Objective:** Create a dedicated GitHub repository that holds only the Kubernetes manifests for the portfolio application. Separating manifests from application code is the foundational GitOps principle — the repo becomes the single source of truth for the cluster state.
+
+**Repository:** https://github.com/Sen-Se1/devsecops-portfolio-gitops
+
+#### Structure
+
+```
+devsecops-portfolio-gitops/
+└── apps/
+    └── devsecops-portfolio/
+        ├── api-deployment.yaml
+        ├── api-service.yaml
+        ├── frontend-deployment.yaml
+        ├── frontend-service.yaml
+        ├── configmap.yaml
+        ├── ingress.yaml
+        └── kustomization.yaml
+```
+
+The `kustomization.yaml` tells ArgoCD (via Kustomize) which files to include and which namespace to target:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: devsecops-portfolio
+resources:
+  - api-deployment.yaml
+  - api-service.yaml
+  - frontend-deployment.yaml
+  - frontend-service.yaml
+  - configmap.yaml
+  - ingress.yaml
+```
+
+**What is NOT in the gitops repo:**
+
+| File | Reason |
+|---|---|
+| `postgres.yaml` | Stateful data — PVC deletion on sync would destroy the database |
+| `tls.yaml`, `rbac.yaml` | Infrastructure concerns managed by the cluster admin |
+| `network-policy.yaml`, `kyverno-policies.yaml` | Security posture — separate change control |
+| `hpa.yaml` | Scaling config — may conflict with ArgoCD managing replicas |
+| Any Secret | Secrets stay in the cluster (Vault / ESO / Sealed Secrets) |
+
+---
+
+### 207. Configurer Argo CD pour déployer automatiquement frontend et API
+
+**Objective:** Create an ArgoCD `Application` resource that connects the gitops repo to the cluster, enables automated sync, and self-heals any manual drift.
+
+#### Manifest — `k8s/argocd-app.yaml`
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: devsecops-portfolio
+  namespace: argocd
+  labels:
+    project: devsecops-portfolio
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+    targetRevision: main
+    path: apps/devsecops-portfolio
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: devsecops-portfolio
+
+  syncPolicy:
+    automated:
+      prune: false       # never delete resources absent from Git
+      selfHeal: true     # auto-revert manual cluster changes
+    syncOptions:
+      - CreateNamespace=false
+      - ServerSideApply=true
+
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /status
+```
+
+**Key settings:**
+
+| Setting | Value | Effect |
+|---|---|---|
+| `targetRevision: main` | `main` branch | Any push to `main` triggers a sync |
+| `automated.prune: false` | false | Resources deleted from Git are NOT deleted from the cluster |
+| `automated.selfHeal: true` | true | Manual `kubectl` edits are reverted to match Git |
+| `ServerSideApply` | true | Uses server-side apply — avoids annotation size limits |
+| `ignoreDifferences` | `/status` | Prevents spurious OutOfSync on `.status.terminatingReplicas` (K8s 1.37 field not in ArgoCD v2.14 schema) |
+
+#### Apply
+
+```bash
+kubectl apply -f k8s/argocd-app.yaml
+```
+
+```
+application.argoproj.io/devsecops-portfolio created
+```
+
+#### Sync result
+
+```bash
+kubectl get application devsecops-portfolio -n argocd -o wide
+```
+
+```
+NAME                  SYNC STATUS   HEALTH STATUS   REVISION     PROJECT
+devsecops-portfolio   Synced        Healthy         a014429...   default
+```
+
+**Resources tracked by ArgoCD:**
+
+```
+api-config      (ConfigMap)   Synced / Healthy
+frontend-config (ConfigMap)   Synced / Healthy
+api             (Service)     Synced / Healthy
+frontend        (Service)     Synced / Healthy
+api             (Deployment)  Synced / Healthy
+frontend        (Deployment)  Synced / Healthy
+portfolio-ingress (Ingress)   Synced / Healthy
+```
+
+**Result:** ArgoCD continuously watches the `main` branch of the gitops repo. Any commit triggers a reconciliation — the cluster state is brought in line with the manifests within seconds of a push (or at the next polling interval, whichever comes first).
+
+---
+
+### 208. Modifier les replicas dans Git et vérifier la synchronisation automatique
+
+**Objective:** Demonstrate the GitOps loop end-to-end: edit a manifest in the gitops repo, push to `main`, and confirm that ArgoCD detects the change and applies it to the cluster without any `kubectl` intervention.
+
+#### Before — baseline state
+
+```bash
+kubectl get deployments -n devsecops-portfolio api frontend
+```
+
+```
+NAME       READY   UP-TO-DATE   AVAILABLE   AGE
+api        2/2     2            2           15h
+frontend   2/2     2            2           15h
+```
+
+ArgoCD revision: `a014429439c7602c9f20ba09eabe4f68cd504de5`
+
+#### Change — scale frontend from 2 → 3 replicas
+
+In the `devsecops-portfolio-gitops` repo, edit `apps/devsecops-portfolio/frontend-deployment.yaml`:
+
+```diff
+-  replicas: 2
++  replicas: 3
+```
+
+```bash
+git add apps/devsecops-portfolio/frontend-deployment.yaml
+git commit -m "feat(208): scale frontend to 3 replicas for ArgoCD sync test"
+git push
+```
+
+```
+To https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+   a014429..8a01520  main -> main
+```
+
+#### ArgoCD detects and syncs
+
+ArgoCD polls every 3 minutes by default. A hard refresh forces immediate detection:
+
+```bash
+kubectl annotate application devsecops-portfolio -n argocd \
+  argocd.argoproj.io/refresh=hard --overwrite
+```
+
+ArgoCD transitions through `OutOfSync` → `Syncing` → `Synced`:
+
+```bash
+kubectl get application devsecops-portfolio -n argocd -o wide
+```
+
+```
+NAME                  SYNC STATUS   HEALTH STATUS   REVISION     PROJECT
+devsecops-portfolio   Synced        Healthy         8a01520...   default
+```
+
+New revision `8a01520` matches the pushed commit exactly.
+
+#### After — scaled state
+
+```bash
+kubectl get deployments -n devsecops-portfolio api frontend
+```
+
+```
+NAME       READY   UP-TO-DATE   AVAILABLE   AGE
+api        2/2     2            2           15h
+frontend   3/3     3            3           15h
+```
+
+```bash
+kubectl get pods -n devsecops-portfolio -l app=frontend
+```
+
+```
+NAME                        READY   STATUS    RESTARTS   AGE
+frontend-677f994745-5px55   1/1     Running   0          69s
+frontend-677f994745-ns44j   1/1     Running   0          2m34s
+frontend-677f994745-v62g6   1/1     Running   0          2m49s
+```
+
+A third pod was created automatically — no `kubectl scale` or `kubectl apply` was run.
+
+**Result:**
+
+- A single `git push` to the gitops repo triggered a full cluster reconciliation.
+- ArgoCD tracked the new commit SHA (`8a01520`) and updated the Deployment's replica count from 2 to 3.
+- The `selfHeal: true` policy means any manual scale-down via `kubectl` would be immediately reverted to match the 3-replica state declared in Git.
+- The gitops repo is now the authoritative source for the cluster state — changes flow Git → ArgoCD → cluster, never the reverse.

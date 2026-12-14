@@ -1,0 +1,39 @@
+# 207 — ArgoCD Application: devsecops-portfolio
+# Watches https://github.com/Sen-Se1/devsecops-portfolio-gitops
+# and auto-syncs the devsecops-portfolio namespace on every push to main.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: devsecops-portfolio
+  namespace: argocd
+  labels:
+    project: devsecops-portfolio
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+    targetRevision: main
+    path: apps/devsecops-portfolio
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: devsecops-portfolio
+
+  syncPolicy:
+    automated:
+      prune: false       # never delete resources absent from Git
+      selfHeal: true     # auto-revert manual cluster changes
+    syncOptions:
+      - CreateNamespace=false
+      - ServerSideApply=true
+
+  # Ignore Deployment .status diffs — ArgoCD v2.14 schema does not
+  # declare .status.terminatingReplicas (added in K8s 1.37).
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /status
