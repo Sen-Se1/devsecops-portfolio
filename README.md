@@ -1258,3 +1258,153 @@ ArgoCD production application (`apps/devsecops-portfolio/`) delegates to `overla
 - `kubectl kustomize overlays/<env>` renders the full manifest set for any environment without touching the cluster.
 - The existing ArgoCD Application continues to track `apps/devsecops-portfolio/` which now delegates to `overlays/production` — no change to the ArgoCD configuration was required.
 - To deploy a new environment, create a new overlay and a new ArgoCD Application pointing at it.
+
+---
+
+### 212. Déployer les trois environnements avec des configurations différentes
+
+**Objective:** Create one ArgoCD `Application` per environment and confirm that each deploys with the correct namespace, image, replica count, and configuration.
+
+---
+
+#### ArgoCD Application manifests
+
+**`k8s/argocd-app-dev.yaml`** — tracks `overlays/dev`
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: devsecops-portfolio-dev
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+    targetRevision: main
+    path: overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: portfolio-dev
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+```
+
+**`k8s/argocd-app-staging.yaml`** — tracks `overlays/staging`, targets `portfolio-staging`.
+
+The existing `k8s/argocd-app.yaml` (production) targets `apps/devsecops-portfolio/` → `overlays/production` → `devsecops-portfolio`.
+
+#### Apply
+
+```bash
+kubectl apply -f k8s/argocd-app-dev.yaml -f k8s/argocd-app-staging.yaml
+```
+
+```
+application.argoproj.io/devsecops-portfolio-dev     created
+application.argoproj.io/devsecops-portfolio-staging created
+```
+
+---
+
+#### All three Applications — Synced / Healthy
+
+```bash
+kubectl get applications -n argocd -o wide
+```
+
+```
+NAME                          SYNC STATUS   HEALTH STATUS   REVISION      PROJECT
+devsecops-portfolio           Synced        Healthy         89bb1a8...    default
+devsecops-portfolio-dev       Synced        Healthy         89bb1a8...    default
+devsecops-portfolio-staging   Synced        Healthy         89bb1a8...    default
+```
+
+All three Applications track the same gitops commit (`89bb1a8`) but render different manifests through their respective overlays.
+
+---
+
+#### Verification per environment
+
+**dev** — `portfolio-dev`
+
+```bash
+kubectl get deployments -n portfolio-dev -o wide
+```
+
+```
+NAME       READY   IMAGE
+api        1/1     sen5e1/devsecops-portfolio-api:latest
+frontend   1/1     sen5e1/devsecops-portfolio-frontend:latest
+```
+
+```bash
+kubectl get configmap api-config -n portfolio-dev -o jsonpath='{.data}'
+```
+
+```json
+{"API_PORT": "4000", "NODE_ENV": "development"}
+```
+
+**staging** — `portfolio-staging`
+
+```bash
+kubectl get deployments -n portfolio-staging -o wide
+```
+
+```
+NAME       READY   IMAGE
+api        2/2     sen5e1/devsecops-portfolio-api:8baaab40...
+frontend   2/2     sen5e1/devsecops-portfolio-frontend@sha256:6ec5f1...
+```
+
+```bash
+kubectl get configmap api-config -n portfolio-staging -o jsonpath='{.data}'
+```
+
+```json
+{"API_PORT": "4000", "NODE_ENV": "production"}
+```
+
+**production** — `devsecops-portfolio`
+
+```bash
+kubectl get deployments -n devsecops-portfolio api frontend -o wide
+```
+
+```
+NAME       READY   IMAGE
+api        2/2     sen5e1/devsecops-portfolio-api:8baaab40...
+frontend   3/3     sen5e1/devsecops-portfolio-frontend@sha256:6ec5f1...
+```
+
+---
+
+#### Configuration diff across environments
+
+| | dev | staging | production |
+|---|---|---|---|
+| Namespace | `portfolio-dev` | `portfolio-staging` | `devsecops-portfolio` |
+| ArgoCD Application | `devsecops-portfolio-dev` | `devsecops-portfolio-staging` | `devsecops-portfolio` |
+| API replicas | 1 | 2 | 2 |
+| Frontend replicas | 1 | 2 | 3 |
+| API image | `:latest` | `8baaab40` (SHA tag) | `8baaab40` (SHA tag) |
+| `NODE_ENV` | `development` | `production` | `production` |
+| Ingress host | `dev.portfolio.local` | `staging.portfolio.local` | `portfolio.local` |
+| TLS | no | no | yes (cert-manager) |
+| CPU limit | 200m | 500m | 500m |
+| Memory limit | 256Mi | 512Mi | 512Mi |
+| Secrets | none (ConfigMap only) | copied from production | production secrets |
+
+![212 — three environments Synced/Healthy, deployments and NODE_ENV verified](images/91-argocd-three-envs.png)
+
+**Result:**
+
+- Three independent ArgoCD Applications, one per environment, all `Synced / Healthy` on the same gitops commit.
+- Each environment is isolated in its own namespace with its own service discovery, ingress, and resource limits.
+- Promoting a change across environments means updating the image tag in the overlay and merging — no manual `kubectl` applies in any environment.
+- dev intentionally uses `:latest` for fast image iteration; Kyverno and Gatekeeper `disallow-latest-tag` policies are scoped to exclude `portfolio-dev`.
