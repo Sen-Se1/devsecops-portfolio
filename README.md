@@ -1121,3 +1121,140 @@ curl -sk https://portfolio.local/api/health
 - ArgoCD tracked the new commit SHA (`5d06c40`) and replaced the two API pods with zero downtime.
 - The API health endpoint continued responding throughout the rollout.
 - The GitOps workflow for image upgrades is: build → push → update tag in gitops repo → ArgoCD handles the rest. No `kubectl set image`, no `kubectl apply`, no direct cluster access.
+
+---
+
+## XL. Environnements GitOps
+
+### 211. Organiser le dépôt GitOps en trois environnements
+
+**Objective:** Restructure `devsecops-portfolio-gitops` using the **Kustomize base + overlays** pattern so that dev, staging, and production share the same manifests but differ only in what each environment needs to override.
+
+---
+
+#### Repository structure
+
+```
+devsecops-portfolio-gitops/
+│
+├── base/                          # DRY — manifests shared by all environments
+│   ├── api-deployment.yaml        # base Deployment (no namespace, no image tag)
+│   ├── api-service.yaml
+│   ├── frontend-deployment.yaml
+│   ├── frontend-service.yaml
+│   ├── configmap.yaml
+│   └── kustomization.yaml
+│
+├── overlays/
+│   ├── dev/                       # namespace: portfolio-dev
+│   │   ├── kustomization.yaml
+│   │   ├── replica-patch.yaml     # replicas: 1
+│   │   ├── configmap-patch.yaml   # NODE_ENV=development
+│   │   └── ingress.yaml           # dev.portfolio.local  HTTP
+│   │
+│   ├── staging/                   # namespace: portfolio-staging
+│   │   ├── kustomization.yaml
+│   │   ├── configmap-patch.yaml   # NODE_ENV=production
+│   │   └── ingress.yaml           # staging.portfolio.local  HTTP
+│   │
+│   └── production/                # namespace: devsecops-portfolio
+│       ├── kustomization.yaml
+│       ├── configmap-patch.yaml   # NODE_ENV=production
+│       └── ingress.yaml           # portfolio.local  HTTPS + TLS
+│
+└── apps/devsecops-portfolio/      # backward compat → delegates to overlays/production
+    └── kustomization.yaml
+```
+
+The `base/` layer contains the full resource definitions with no environment-specific values. Each overlay's `kustomization.yaml` sets `namespace:`, patches the image tag, replica count, resource limits, and configmap values, and adds an environment-specific Ingress.
+
+---
+
+#### Per-environment differences
+
+| | dev | staging | production |
+|---|---|---|---|
+| Namespace | `portfolio-dev` | `portfolio-staging` | `devsecops-portfolio` |
+| API replicas | 1 | 2 | 2 |
+| Frontend replicas | 1 | 2 | 3 |
+| Image pin | `:latest` (mutable) | SHA tag (pinned) | SHA tag (pinned) |
+| Resource limits | half | full | full |
+| `NODE_ENV` | `development` | `production` | `production` |
+| Ingress host | `dev.portfolio.local` | `staging.portfolio.local` | `portfolio.local` |
+| TLS | no | no | yes (cert-manager) |
+
+**dev** uses `:latest` to allow fast image iteration without updating the gitops repo on every build. **staging** pins the same SHA as production so it validates the exact binary before it goes live. **production** uses fully pinned immutable digests and HTTPS.
+
+---
+
+#### Kustomize overlay example — dev `kustomization.yaml`
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: portfolio-dev
+
+resources:
+  - ../../base
+  - ingress.yaml
+
+patches:
+  - path: replica-patch.yaml
+    target:
+      kind: Deployment
+      name: api
+
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: sen5e1/devsecops-portfolio-api:latest
+    target:
+      kind: Deployment
+      name: api
+
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: { cpu: "50m",  memory: "64Mi"  }
+          limits:   { cpu: "200m", memory: "256Mi" }
+    target:
+      kind: Deployment
+
+  - path: configmap-patch.yaml
+```
+
+---
+
+#### Validation
+
+```bash
+# Build and inspect each overlay
+kubectl kustomize overlays/dev        | grep -E 'namespace:|replicas:|image:'
+kubectl kustomize overlays/staging    | grep -E 'namespace:|replicas:|image:'
+kubectl kustomize overlays/production | grep -E 'namespace:|replicas:|image:'
+```
+
+```
+# dev
+namespace: portfolio-dev      replicas: 1   image: ...api:latest
+
+# staging
+namespace: portfolio-staging  replicas: 2   image: ...api:8baaab40...
+
+# production
+namespace: devsecops-portfolio replicas: 2/3  image: ...api:8baaab40...
+```
+
+ArgoCD production application (`apps/devsecops-portfolio/`) delegates to `overlays/production` and remains `Synced / Healthy` after the restructure.
+
+![211 — multi-environment GitOps: tree, kustomize build per overlay, ArgoCD Synced](images/90-argocd-multi-env.png)
+
+**Result:**
+
+- One base, three overlays — zero duplication of Deployment/Service specs.
+- Each overlay overrides only what differs: namespace, image, replicas, resources, configmap values, ingress host, and TLS.
+- `kubectl kustomize overlays/<env>` renders the full manifest set for any environment without touching the cluster.
+- The existing ArgoCD Application continues to track `apps/devsecops-portfolio/` which now delegates to `overlays/production` — no change to the ArgoCD configuration was required.
+- To deploy a new environment, create a new overlay and a new ArgoCD Application pointing at it.
