@@ -676,6 +676,8 @@ curl http://localhost:8080/api/version  # → {"Version":"v2.14.11+8283115",...}
 - `server.insecure: true` configured so TLS can be terminated at the Traefik ingress layer.
 - API server health check returns `ok`, version endpoint confirms `v2.14.11`.
 
+![ArgoCD install — helm install, kubectl get pods, helm list](images/83-argocd-install.png)
+
 ---
 
 ### 206. Créer le dépôt GitOps devsecops-portfolio-gitops
@@ -814,6 +816,8 @@ portfolio-ingress (Ingress)   Synced / Healthy
 
 **Result:** ArgoCD continuously watches the `main` branch of the gitops repo. Any commit triggers a reconciliation — the cluster state is brought in line with the manifests within seconds of a push (or at the next polling interval, whichever comes first).
 
+![ArgoCD Application Synced — kubectl apply, get application, get deployments](images/84-argocd-app-synced.png)
+
 ---
 
 ### 208. Modifier les replicas dans Git et vérifier la synchronisation automatique
@@ -834,7 +838,7 @@ frontend   2/2     2            2           15h
 
 ArgoCD revision: `0b59bcdd07839887c3aaed4115ae82cc0c5d82cd`
 
-![ArgoCD — Synced/Healthy, frontend 2/2, before replica change](images/83-argocd-before-sync.png)
+![ArgoCD 208 — BEFORE: git commit + push, frontend replicas=2, Synced/Healthy](images/85-argocd-replica-before.png)
 
 #### Change — scale frontend from 2 → 3 replicas
 
@@ -903,7 +907,7 @@ frontend-677f994745-v62g6   1/1     Running   0          2m49s
 
 A third pod was created automatically — no `kubectl scale` or `kubectl apply` was run.
 
-![ArgoCD — Synced/Healthy, frontend 3/3, after replica change](images/84-argocd-after-sync.png)
+![ArgoCD 208 — AFTER: Synced/Healthy, frontend 3/3, 3 pods Running](images/86-argocd-replica-after.png)
 
 **Result:**
 
@@ -945,7 +949,7 @@ kubectl get deployment frontend -n devsecops-portfolio
 # frontend   3         3       ← Git = cluster
 ```
 
-![ArgoCD — Synced/Healthy, frontend 3/3, before manual edit](images/85-argocd-selfheal-before.png)
+![ArgoCD 209 — Self-heal: scale to 1, drift events, restored to 3](images/87-argocd-selfheal.png)
 
 ---
 
@@ -973,8 +977,6 @@ Updated sync status:   Synced → OutOfSync
 Updated health status: Healthy → Progressing
 ```
 
-![ArgoCD — OutOfSync/Degraded, frontend DESIRED=1, drift detected](images/86-argocd-selfheal-drift.png)
-
 ---
 
 #### ③ HEALED — ArgoCD restores Git state automatically
@@ -993,8 +995,6 @@ kubectl get deployment frontend -n devsecops-portfolio
 ```
 
 The full cycle — drift detection + revert — completes in **under 1 second**.
-
-![ArgoCD — Synced/Healthy, frontend 3/3, self-healed](images/87-argocd-selfheal-after.png)
 
 ---
 
@@ -1043,7 +1043,7 @@ The gitops repo references the Dec 11 build. ArgoCD reports `Synced / Healthy`, 
 IMAGE: sen5e1/devsecops-portfolio-api:6e7293d20e6ac26f9837274036eeb2207f54f812
 ```
 
-![ArgoCD — Synced/Healthy, API image v1 (6e7293d2)](images/88-argocd-image-before.png)
+![ArgoCD 210 — BEFORE: API image v1 (6e7293d2), git commit + push](images/88-argocd-image-before.png)
 
 ---
 
@@ -1113,7 +1113,7 @@ curl -sk https://portfolio.local/api/health
 # → {"status":"ok","message":"API is running"}
 ```
 
-![ArgoCD — Synced/Healthy, API image v2 (8baaab40) deployed](images/89-argocd-image-after.png)
+![ArgoCD 210 — AFTER: API image v2 (8baaab40), rollout succeeded](images/89-argocd-image-after.png)
 
 **Result:**
 
