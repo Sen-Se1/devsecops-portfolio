@@ -1796,3 +1796,72 @@ All three Applications share the same gitops revision `7d1301f` and are `Synced 
 | Add new environment | new file + apply | add one list element |
 | Shared sync policy | copy-paste | single template |
 | Drift between envs | possible | impossible (same template) |
+
+---
+
+## XLI. Pipeline CI/CD GitOps
+
+### 216. Faire évoluer Jenkins pour piloter le flux GitOps complet
+
+**Objective:** Extend the Jenkins pipeline so one run validates code, secures artifacts, publishes images, then updates the GitOps repository. The cluster is reconciled by ArgoCD from Git (no `kubectl apply` from CI).
+
+**Requested order (implemented in `Jenkinsfile`):**
+
+```text
+test frontend
+  -> test API
+  -> security scans (Gitleaks + Semgrep + npm audit)
+  -> build Docker images
+  -> scan images (Trivy)
+  -> generate SBOM (Syft, SPDX JSON)
+  -> sign images (Cosign)
+  -> publish images (Docker registry)
+  -> update GitOps repo (commit image tag in overlays)
+```
+
+**Plugin-first implementation (simple):** the pipeline tries the Jenkins plugin step first (`try/catch`). If the plugin is not installed, it falls back to a shell script.
+
+| Stage | Plugin step (if available) | Fallback |
+|---|---|---|
+| Checkout | `git` | `git clone` |
+| Test reports | `junit` | archive XML |
+| Build images | `docker.build` | `docker build` |
+| Trivy results in Jenkins UI | `recordIssues` (Warnings NG) | archive JSON |
+| Registry login/push | `docker.withRegistry` + `withCredentials` | `docker login` + `docker push` |
+| Cosign / GitOps credentials | `withCredentials` | env/file credentials |
+| Gitleaks, Semgrep, npm audit, Syft, Cosign, GitOps commit | no dedicated plugin | `sh` scripts |
+
+**What was added to the pipeline:**
+
+| Stage | Purpose |
+|---|---|
+| `Test Frontend` | Runs `npm test` (Jest) with JUnit report archived to Jenkins. |
+| `Test API` | Boots PostgreSQL via `docker compose`, runs Prisma migrations, runs API Jest tests. |
+| `Security Scans` | Parallel Gitleaks secret scan, Semgrep SAST, and npm audit gates (frontend + API). |
+| `Build Docker Images` | Builds frontend and API images tagged with the short Git SHA (`${GIT_SHA}`). |
+| `Scan Images (Trivy)` | Fails on HIGH/CRITICAL vulnerabilities; JSON reports archived as `trivy-reports/*.json`. |
+| `Generate SBOM (Syft)` | Produces SPDX JSON SBOMs for both images (`sbom/*.spdx.json`). |
+| `Sign Images (Cosign)` | Resolves immutable image digests and signs them with a Jenkins-provided cosign key (skips safely when credential not configured). |
+| `Publish Images` | Pushes `${REGISTRY}/...:${IMAGE_TAG}` images when registry credentials are configured. |
+| `Update GitOps Repo` | Clones the gitops repo, bumps image tags in overlays, commits `chore(gitops): promote images to <tag> [ci skip]`, pushes. ArgoCD syncs. |
+
+**Jenkins credentials / configuration (no secrets in the repo):**
+
+- `REGISTRY_CREDENTIALS_ID` — Docker registry username/password credential.
+- `COSIGN_KEY_ID` — secret file credential containing the cosign private key (optional `COSIGN_PASSWORD`).
+- `GITOPS_CREDENTIALS_ID` — GitHub token/username+password for pushing to the GitOps repo.
+- `GITOPS_REPO_URL` / `GITOPS_OVERLAYS` — GitOps repo and overlay paths to update.
+
+The signing/publish/GitOps steps are guarded so the pipeline remains runnable in environments where those credentials are not yet provisioned; the security, test, build, scan, and SBOM stages still execute and gate the build.
+
+**Result:**
+
+- The Jenkinsfile now encodes the full GitOps delivery flow in the requested order.
+- Each image is traceable to a Git SHA tag, scanned (Trivy), inventoried (Syft SBOM), and optionally signed (Cosign) before promotion.
+- Promotion is Git-based: Jenkins updates the GitOps repo, ArgoCD reconciles the cluster. No direct cluster mutation from CI.
+- Evidence artifacts are archived in Jenkins (JUnit, npm audit JSON, Trivy JSON, SBOM SPDX JSON).
+
+**Pipeline complet (capture):**
+
+![216 — Jenkins pipeline GitOps complet : tests, scans, build, SBOM, signature, publication et mise à jour GitOps](images/95-jenkins-gitops-pipeline.png)
+
