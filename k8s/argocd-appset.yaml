@@ -1,0 +1,72 @@
+# 215 — ArgoCD ApplicationSet
+# Replaces the three individual Application manifests:
+#   argocd-app.yaml / argocd-app-dev.yaml / argocd-app-staging.yaml
+#
+# Uses a List generator — one entry per environment.
+# Every parameter set is substituted into the Application template,
+# producing three identical-structure Applications that differ only
+# in name, namespace, and overlay path.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: devsecops-portfolio
+  namespace: argocd
+  labels:
+    project: devsecops-portfolio
+spec:
+  # ── Generator: explicit list of environments ─────────────────
+  generators:
+    - list:
+        elements:
+          - environment: dev
+            namespace:   portfolio-dev
+            path:        overlays/dev
+            createNS:    "true"
+
+          - environment: staging
+            namespace:   portfolio-staging
+            path:        overlays/staging
+            createNS:    "true"
+
+          - environment: production
+            namespace:   devsecops-portfolio
+            path:        overlays/production
+            createNS:    "false"
+
+  # ── Template: rendered once per element ──────────────────────
+  template:
+    metadata:
+      # Name pattern: devsecops-portfolio-dev / -staging / -production
+      name: "devsecops-portfolio-{{environment}}"
+      namespace: argocd
+      labels:
+        project:     devsecops-portfolio
+        environment: "{{environment}}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: default
+
+      source:
+        repoURL:        https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+        targetRevision: main
+        path:           "{{path}}"
+
+      destination:
+        server:    https://kubernetes.default.svc
+        namespace: "{{namespace}}"
+
+      syncPolicy:
+        automated:
+          prune:     false   # never delete resources absent from Git
+          selfHeal:  true    # auto-revert manual cluster changes
+        syncOptions:
+          - "CreateNamespace={{createNS}}"
+          - ServerSideApply=true
+
+      ignoreDifferences:
+        - group: apps
+          kind:  Deployment
+          jsonPointers:
+            - /status

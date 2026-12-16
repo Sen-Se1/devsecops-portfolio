@@ -1644,3 +1644,155 @@ cosign verify-blob --key cosign/cosign.pub \
 - All three environments (`portfolio-dev`, `portfolio-staging`, `devsecops-portfolio`) pull the **same binary** — confirmed by comparing the `imageID` field from each running pod, which the container runtime sets from the actual manifest digest.
 - The digests are signed with a cosign ECDSA key pair. `Verified OK` means the signature was produced by the holder of `cosign.key` and the content has not changed since signing.
 - In a full CI/CD pipeline, `cosign sign` would run immediately after `docker push` in the build job, and a Kyverno `ImageVerificationPolicy` or Gatekeeper constraint would reject any pod whose image digest lacks a valid signature — preventing unsigned or tampered images from ever reaching the cluster.
+
+---
+
+### 215. Argo CD ApplicationSet — générer les trois applications depuis un seul manifest
+
+**Objective:** Replace the three individual `Application` manifests with a single `ApplicationSet` that uses a List generator to produce one `Application` per environment. Adding or removing an environment becomes a one-line change in the generator list.
+
+---
+
+#### How ApplicationSet works
+
+```
+ApplicationSet  (one manifest)
+  └── List generator
+        ├── element: dev        → renders Application: devsecops-portfolio-dev
+        ├── element: staging    → renders Application: devsecops-portfolio-staging
+        └── element: production → renders Application: devsecops-portfolio-production
+```
+
+The generator substitutes each element's parameters into the template at reconciliation time. The ApplicationSet controller watches the resource and creates, updates, or deletes the generated Applications automatically.
+
+---
+
+#### Manifest — `k8s/argocd-appset.yaml`
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: devsecops-portfolio
+  namespace: argocd
+spec:
+  generators:
+    - list:
+        elements:
+          - environment: dev
+            namespace:   portfolio-dev
+            path:        overlays/dev
+            createNS:    "true"
+
+          - environment: staging
+            namespace:   portfolio-staging
+            path:        overlays/staging
+            createNS:    "true"
+
+          - environment: production
+            namespace:   devsecops-portfolio
+            path:        overlays/production
+            createNS:    "false"
+
+  template:
+    metadata:
+      name: "devsecops-portfolio-{{environment}}"
+      namespace: argocd
+      labels:
+        project:     devsecops-portfolio
+        environment: "{{environment}}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: default
+      source:
+        repoURL:        https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+        targetRevision: main
+        path:           "{{path}}"
+      destination:
+        server:    https://kubernetes.default.svc
+        namespace: "{{namespace}}"
+      syncPolicy:
+        automated:
+          prune:    false
+          selfHeal: true
+        syncOptions:
+          - "CreateNamespace={{createNS}}"
+          - ServerSideApply=true
+      ignoreDifferences:
+        - group: apps
+          kind:  Deployment
+          jsonPointers: [/status]
+```
+
+**Parameters substituted per element:**
+
+| `{{environment}}` | `{{namespace}}` | `{{path}}` | `{{createNS}}` |
+|---|---|---|---|
+| `dev` | `portfolio-dev` | `overlays/dev` | `true` |
+| `staging` | `portfolio-staging` | `overlays/staging` | `true` |
+| `production` | `devsecops-portfolio` | `overlays/production` | `false` |
+
+---
+
+#### Apply
+
+```bash
+# Remove the three individual Application resources
+kubectl delete application \
+  devsecops-portfolio \
+  devsecops-portfolio-dev \
+  devsecops-portfolio-staging \
+  -n argocd
+
+# Apply the ApplicationSet — generates all three automatically
+kubectl apply -f k8s/argocd-appset.yaml
+```
+
+```
+applicationset.argoproj.io/devsecops-portfolio created
+```
+
+---
+
+#### Result — three Applications, one source
+
+```bash
+kubectl get applicationset -n argocd
+```
+
+```
+NAME                  AGE
+devsecops-portfolio   46s
+```
+
+```bash
+kubectl get applications -n argocd -o wide
+```
+
+```
+NAME                             SYNC    HEALTH    REVISION      PROJECT
+devsecops-portfolio-dev          Synced  Healthy   7d1301f...    default
+devsecops-portfolio-staging      Synced  Healthy   7d1301f...    default
+devsecops-portfolio-production   Synced  Healthy   7d1301f...    default
+```
+
+All three Applications share the same gitops revision `7d1301f` and are `Synced / Healthy`.
+
+![215 — ApplicationSet generates three Applications: dev, staging, production](images/94-argocd-appset.png)
+
+**Result:**
+
+- One `ApplicationSet` replaces three `Application` manifests — the diff for adding a fourth environment is a single list element.
+- The ApplicationSet controller reconciles continuously: if an element is added, the Application is created; if removed, the Application (and optionally its resources) is deleted.
+- All three Applications are `Synced / Healthy` on the same gitops commit, with correct per-environment configurations: dev at 1 replica, staging at 2, production at 2/3.
+- `selfHeal: true` and `ServerSideApply` are inherited by all Applications from the shared template — no duplication.
+
+**Comparison with individual Applications:**
+
+| | 3 × Application | 1 × ApplicationSet |
+|---|---|---|
+| Files to manage | 3 | 1 |
+| Add new environment | new file + apply | add one list element |
+| Shared sync policy | copy-paste | single template |
+| Drift between envs | possible | impossible (same template) |
