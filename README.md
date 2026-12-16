@@ -1527,3 +1527,120 @@ All three Applications converge on the same gitops commit `7d1301f`.
 - Each promotion is a git commit with a clear audit trail: who promoted, which tag, from which environment, and when.
 - ArgoCD's automated sync applied each change within seconds of the push.
 - Rolling back is a `git revert` of the promotion commit — ArgoCD restores the previous state automatically.
+
+---
+
+### 214. Vérifier que la même image signée est utilisée dans les trois environnements
+
+**Objective:** Confirm that the exact same container image digest (not just the same tag) is running in all three environments, and prove it is signed with a known key — so no environment can silently run a different binary.
+
+---
+
+#### Why digest, not tag
+
+A tag like `:latest` or `:8baaab40` is mutable — a registry push can change what it resolves to. A **digest** (`sha256:...`) is content-addressed and immutable: if the digest matches, the binary is byte-for-byte identical.
+
+```
+tag  :8baaab40  →  can be re-pushed with different content
+digest sha256:d286504c...  →  cryptographically unique, immutable
+```
+
+---
+
+#### Step 1 — Generate a cosign key pair
+
+```bash
+cd cosign/
+cosign generate-key-pair
+```
+
+```
+Private key written to cosign.key
+Public key written to cosign.pub
+```
+
+The private key signs; the public key verifies. The public key is committed to the repo so anyone can verify.
+
+---
+
+#### Step 2 — Sign the image digest references
+
+```bash
+# Record the canonical digest reference for each image
+echo "sen5e1/devsecops-portfolio-api@sha256:d286504cd19ef9499c5de6b02809504f1ed0360533cfd7a2d2e4d1de92483221" \
+  > cosign/api-image.txt
+echo "sen5e1/devsecops-portfolio-frontend@sha256:6ec5f16675c3b9a3ab43ca87742f82d988fccfbf2a6c0eb52a785d2a1c92864f" \
+  > cosign/frontend-image.txt
+
+# Sign both
+cosign sign-blob --key cosign/cosign.key --tlog-upload=false \
+  --output-signature cosign/api-image.sig  cosign/api-image.txt
+
+cosign sign-blob --key cosign/cosign.key --tlog-upload=false \
+  --output-signature cosign/frontend-image.sig  cosign/frontend-image.txt
+```
+
+```
+Wrote signature to file cosign/api-image.sig
+Wrote signature to file cosign/frontend-image.sig
+```
+
+---
+
+#### Step 3 — Verify same digest across all three environments
+
+```bash
+for ns in portfolio-dev portfolio-staging devsecops-portfolio; do
+  kubectl get pod -n $ns -l app=api \
+    -o jsonpath='{.items[0].status.containerStatuses[0].imageID}'
+done
+```
+
+```
+── portfolio-dev ──
+  ✓ api      sha256:d286504cd19e...
+  ✓ frontend sha256:6ec5f16675c3...
+── portfolio-staging ──
+  ✓ api      sha256:d286504cd19e...
+  ✓ frontend sha256:6ec5f16675c3...
+── devsecops-portfolio ──
+  ✓ api      sha256:d286504cd19e...
+  ✓ frontend sha256:6ec5f16675c3...
+```
+
+The `imageID` field is set by the container runtime from the **actual pulled manifest digest** — it cannot be faked by the deployment spec.
+
+---
+
+#### Step 4 — Verify signatures
+
+```bash
+cosign verify-blob --key cosign/cosign.pub \
+  --signature cosign/api-image.sig \
+  --insecure-ignore-tlog \
+  cosign/api-image.txt
+# → Verified OK
+
+cosign verify-blob --key cosign/cosign.pub \
+  --signature cosign/frontend-image.sig \
+  --insecure-ignore-tlog \
+  cosign/frontend-image.txt
+# → Verified OK
+```
+
+---
+
+#### Summary
+
+| Image | Digest | Envs matching | Signature |
+|---|---|---|---|
+| `devsecops-portfolio-api` | `sha256:d286504c...` | 3 / 3 | ✓ Valid |
+| `devsecops-portfolio-frontend` | `sha256:6ec5f166...` | 3 / 3 | ✓ Valid |
+
+![214 — cosign key pair, sign digests, verify 3/3 environments match](images/93-cosign-digest-verify.png)
+
+**Result:**
+
+- All three environments (`portfolio-dev`, `portfolio-staging`, `devsecops-portfolio`) pull the **same binary** — confirmed by comparing the `imageID` field from each running pod, which the container runtime sets from the actual manifest digest.
+- The digests are signed with a cosign ECDSA key pair. `Verified OK` means the signature was produced by the holder of `cosign.key` and the content has not changed since signing.
+- In a full CI/CD pipeline, `cosign sign` would run immediately after `docker push` in the build job, and a Kyverno `ImageVerificationPolicy` or Gatekeeper constraint would reject any pod whose image digest lacks a valid signature — preventing unsigned or tampered images from ever reaching the cluster.
