@@ -1408,3 +1408,122 @@ frontend   3/3     sen5e1/devsecops-portfolio-frontend@sha256:6ec5f1...
 - Each environment is isolated in its own namespace with its own service discovery, ingress, and resource limits.
 - Promoting a change across environments means updating the image tag in the overlay and merging — no manual `kubectl` applies in any environment.
 - dev intentionally uses `:latest` for fast image iteration; Kyverno and Gatekeeper `disallow-latest-tag` policies are scoped to exclude `portfolio-dev`.
+
+---
+
+### 213. Promotion GitOps sans reconstruire l'image — DEV → STAGING → PRODUCTION
+
+**Objective:** Promote a validated image tag through environments using only Git commits. The same container binary moves from dev to staging to production — no `docker build`, no `docker push`, no `kubectl` commands.
+
+#### Principle
+
+```
+docker build + push  ←  happens once in CI
+        ↓
+   image tag exists in registry
+        ↓
+  dev overlay      ← :latest (auto-picks new pushes)
+        ↓  git commit (update pinned tag in staging overlay)
+  staging overlay  ← 8baaab40  (ArgoCD syncs)
+        ↓  git commit (update pinned tag in production overlay)
+  production overlay ← 8baaab40  (ArgoCD syncs)
+```
+
+No image is rebuilt. The same SHA tag that ran in dev is what goes to production.
+
+---
+
+#### Promotion script — `scripts/promote.sh`
+
+The gitops repo ships a promotion helper at `scripts/promote.sh`:
+
+```bash
+./scripts/promote.sh <service> <tag> <from-env> <to-env>
+
+# Examples:
+./scripts/promote.sh api 8baaab40... dev     staging
+./scripts/promote.sh api 8baaab40... staging production
+```
+
+The script: reads the current image, replaces the tag in the target overlay's `kustomization.yaml`, validates the kustomize build, commits with a standard `promote(<env>):` message, and pushes. ArgoCD detects the push and applies the change automatically.
+
+---
+
+#### Before state
+
+| Environment | Namespace | API image |
+|---|---|---|
+| dev | `portfolio-dev` | `:latest` (auto) |
+| staging | `portfolio-staging` | `6e7293d2...` (old) |
+| production | `devsecops-portfolio` | `6e7293d2...` (old) |
+
+---
+
+#### Step 1 — dev → staging
+
+```bash
+# In devsecops-portfolio-gitops
+git commit -m "promote(staging): api dev → staging tag=8baaab40"
+git push
+# → 0eeca92..af806dd  main -> main
+```
+
+ArgoCD detects the push and rolls out the new image on `portfolio-staging`:
+
+```
+staging rollout: 6e7293d2 → 8baaab40
+```
+
+Validate staging before proceeding:
+
+```bash
+curl -sk https://staging.portfolio.local/api/health
+# → {"status":"ok","message":"API is running"}  ✓
+```
+
+---
+
+#### Step 2 — staging → production
+
+Only after staging is healthy:
+
+```bash
+git commit -m "promote(production): api staging → production tag=8baaab40"
+git push
+# → af806dd..7d1301f  main -> main
+```
+
+ArgoCD rolls out the same image on `devsecops-portfolio` (production).
+
+---
+
+#### After state
+
+```bash
+kubectl get applications -n argocd -o wide
+```
+
+```
+NAME                          SYNC    HEALTH    REVISION
+devsecops-portfolio           Synced  Healthy   7d1301f...
+devsecops-portfolio-dev       Synced  Healthy   7d1301f...
+devsecops-portfolio-staging   Synced  Healthy   7d1301f...
+```
+
+All three Applications converge on the same gitops commit `7d1301f`.
+
+| Environment | API image | Status |
+|---|---|---|
+| dev | `:latest` (= `8baaab40` at runtime) | always up to date |
+| staging | `8baaab40...` | ✓ promoted from dev |
+| production | `8baaab40...` | ✓ promoted from staging |
+
+![213 — GitOps promotion DEV→STAGING→PRODUCTION, no image rebuild](images/92-argocd-promotion.png)
+
+**Result:**
+
+- The same container image (`8baaab40`) moved from dev → staging → production through two `git commit + push` operations.
+- No image was rebuilt, no `kubectl` command touched any cluster.
+- Each promotion is a git commit with a clear audit trail: who promoted, which tag, from which environment, and when.
+- ArgoCD's automated sync applied each change within seconds of the push.
+- Rolling back is a `git revert` of the promotion commit — ArgoCD restores the previous state automatically.
