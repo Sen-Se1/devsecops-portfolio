@@ -1,5 +1,9 @@
 server:
   retention: "7d"
+  global:
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    evaluation_interval: 15s
   persistentVolume:
     enabled: false
   resources:
@@ -9,6 +13,40 @@ server:
     limits:
       cpu: 500m
       memory: 512Mi
+
+extraScrapeConfigs: |
+  - job_name: 'devsecops-portfolio-api'
+    scrape_interval: 15s
+    metrics_path: /api/metrics
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - devsecops-portfolio
+            - portfolio-dev
+            - portfolio-staging
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        action: keep
+        regex: api
+      - source_labels: [__meta_kubernetes_pod_phase]
+        action: drop
+        regex: Pending|Succeeded|Failed|Completed
+      - source_labels: [__meta_kubernetes_pod_ip]
+        action: replace
+        target_label: __address__
+        replacement: $1:4000
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        action: replace
+        target_label: node
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
 
 configmapReload:
   prometheus:

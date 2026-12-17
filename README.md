@@ -2217,3 +2217,101 @@ In Prometheus/Grafana the useful queries are `rate(http_requests_total[5m])`, `r
 
 **Deployment note:** the counters live in the API process, so they reset on restart and are per-replica (Prometheus scrapes each pod separately). A new API image must be built/pushed and the GitOps annotation change committed/pushed before the live cluster starts scraping this route; neither action was performed as part of this task.
 
+---
+
+### 223. Configurer Prometheus pour récupérer les métriques de l'API
+
+**Objective:** Configure **Prometheus** (`prometheus-31.3.1` in `monitoring`) with a dedicated 15s scrape job for the Express API pods (`GET /api/metrics` on port `4000`) and keep the local deployment manifests synchronized with the `prometheus.io/*` annotations.
+
+**Configuration:**
+
+- [`base/api-deployment.yaml`](base/api-deployment.yaml) & [`k8s/api-deployment.yaml`](k8s/api-deployment.yaml): pod templates carry `prometheus.io/scrape: "true"`, `prometheus.io/path: /api/metrics`, and `prometheus.io/port: "4000"`.
+- [`k8s/prometheus-values.yaml`](k8s/prometheus-values.yaml):
+  - Set `server.global.scrape_interval: 15s` and `evaluation_interval: 15s` for faster metric visibility and Pod lifecycle tracking.
+  - Added `extraScrapeConfigs` job `devsecops-portfolio-api` (`metrics_path: /api/metrics`, `scrape_interval: 15s`) discovering `app=api` pods across `devsecops-portfolio`, `portfolio-dev`, and `portfolio-staging` on port `4000`.
+
+**Apply & Verification:**
+
+```bash
+helm upgrade --install prometheus prometheus-community/prometheus \
+  --version 31.3.1 -n monitoring -f k8s/prometheus-values.yaml --wait
+
+# Verify active devsecops-portfolio-api targets in Prometheus
+kubectl exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
+  wget -qO- 'http://127.0.0.1:9090/api/v1/targets?state=active'
+```
+
+**Result:**
+
+- All 5 API targets (`devsecops-portfolio` x2, `portfolio-staging` x2, `portfolio-dev` x1) report `health: up` under `job="devsecops-portfolio-api"` scraping `http://<pod-ip>:4000/api/metrics`.
+- Prometheus stores `http_requests_total`, `http_request_errors_total`, and `http_request_duration_seconds_bucket` / `_sum` / `_count` per Pod and route.
+
+---
+
+### 224. Afficher dans Grafana les requêtes HTTP, le taux d'erreurs et la latence de l'API
+
+**Objective:** Build and import a Grafana dashboard visualizing **HTTP request rate**, **HTTP error rate (4xx/5xx)**, **API latency quantiles (`p50`, `p95`, `p99`)**, and **per-Pod traffic distribution**.
+
+**Dashboard definition:** [`k8s/grafana-api-dashboard.json`](k8s/grafana-api-dashboard.json) (`uid: devsecops-api-monitoring`, title **DevSecOps Portfolio - API Monitoring**, refresh `10s`).
+
+| Panel | Type | PromQL Expression (`job="devsecops-portfolio-api"`) |
+| :--- | :--- | :--- |
+| **HTTP Request Rate (req/s)** | `stat` | `sum(rate(http_requests_total{job="devsecops-portfolio-api",namespace=~"$namespace"}[1m]))` |
+| **Error Rate (%)** | `stat` | `((sum(rate(http_request_errors_total{...}[1m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{...}[1m])), 1e-9)) * 100` |
+| **Latency p95 (ms)** | `stat` | `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{...}[1m]))) * 1000` |
+| **Ready API Pods** | `stat` | `sum(kube_pod_status_ready{condition="true",namespace=~"$namespace",pod=~"api-.*"})` |
+| **HTTP Requests by Route & Status (req/s)** | `timeseries` | `sum by (route, status) (rate(http_requests_total{...}[1m]))` |
+| **HTTP Error Rate (% 4xx/5xx)** | `timeseries` | Error rate `%` total and per `(route, status)` |
+| **API Latency Quantiles (ms)** | `timeseries` | `p50`, `p95`, and `p99` from `http_request_duration_seconds_bucket` |
+| **HTTP Requests by API Pod (req/s)** | `timeseries` | `sum by (pod) (rate(http_requests_total{...}[1m]))` |
+
+**Import via Grafana API & Mixed Traffic Verification:**
+
+```bash
+python3 - <<'PY'
+import json
+d = json.load(open('k8s/grafana-api-dashboard.json'))
+json.dump({'dashboard': d, 'overwrite': True,
+           'message': 'imported from k8s/grafana-api-dashboard.json'},
+          open('/tmp/api-dashboard-payload.json', 'w'))
+PY
+curl -k -u admin:admin123 --resolve grafana.portfolio.local:443:192.168.122.115 \
+  -H 'Content-Type: application/json' -X POST https://grafana.portfolio.local/api/dashboards/db \
+  --data-binary @/tmp/api-dashboard-payload.json
+```
+
+![Grafana API Monitoring Dashboard — HTTP requests, error rate, and latency](images/97-grafana-api-dashboard.png)
+
+**Result:** After generating mixed `200` (`/api/health`, `/api/projects`, `/api/skills`, `/api/profile`) and `404` traffic (`200=552, 404=35`) against `https://portfolio.local`, Grafana displays `7.20 req/s`, `4.32%` error rate, `4.75 ms` p95 latency, and `2` Ready API Pods balanced evenly across `api-64896cd7c6-84mkq` and `api-64896cd7c6-z6zdb`.
+
+---
+
+### 225. Supprimer manuellement un Pod API et observer sa recréation et son impact dans le monitoring
+
+**Objective:** Manually delete one running API Pod in `devsecops-portfolio` under continuous HTTP load, verify Kubernetes ReplicaSet self-healing, and observe the impact on Prometheus targets and Grafana graphs.
+
+#### 1. Executed Command & Pod Lifecycle
+
+```bash
+kubectl get pods -n devsecops-portfolio -l app=api -o wide
+kubectl delete pod -n devsecops-portfolio api-64896cd7c6-84mkq
+kubectl get pods -n devsecops-portfolio -l app=api -w
+```
+
+Observed transition while streaming continuous HTTPS requests to `https://portfolio.local`:
+
+```text
+16:17:43  pod "api-64896cd7c6-84mkq" deleted from devsecops-portfolio namespace
+16:17:45  api-64896cd7c6-84mkq (Terminating) | api-64896cd7c6-rhlfv (0/1 ContainerCreating, 2s) | api-64896cd7c6-z6zdb (1/1 Running)
+16:18:01  api-64896cd7c6-rhlfv reached 1/1 Running (18s after creation)
+16:18:45  api-64896cd7c6-rhlfv (10.42.0.128) & api-64896cd7c6-z6zdb (10.42.0.126) both 1/1 Running
+```
+
+#### 2. Impact Observed in Prometheus & Grafana
+
+![Grafana monitoring impact after deleting api-64896cd7c6-84mkq and recreating api-64896cd7c6-rhlfv](images/98-grafana-pod-recreation.png)
+
+- **Zero downtime (`843/843` HTTP `200`, `0` errors):** Because the Deployment runs `replicas: 2`, the surviving pod `api-64896cd7c6-z6zdb` absorbed 100% of incoming traffic (peaking at ~8–9 req/s in **HTTP Requests by API Pod**) while the replacement pod started, keeping **Error Rate (%)** at `0.00%` and **Latency p95** steady at `4.75 ms`.
+- **Self-healing & Pod swap visible in charts:** **Ready API Pods** dipped `2 -> 1 -> 2` in the sparkline during replacement. In **HTTP Requests by API Pod (req/s)**, `api-64896cd7c6-84mkq` disappeared upon termination while `api-64896cd7c6-rhlfv` was automatically discovered by Prometheus (`up` at `http://10.42.0.128:4000/api/metrics`) and took half of the traffic (`2.378 req/s` vs `2.797 req/s` on `api-64896cd7c6-z6zdb`).
+- **Process counter reset:** As documented in task 222, `api-64896cd7c6-rhlfv` started with fresh in-memory counters from `0`, handled cleanly by Prometheus `rate()` without producing negative counter-reset spikes.
+
