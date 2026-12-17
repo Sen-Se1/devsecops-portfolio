@@ -38,6 +38,13 @@ spec:
           envFrom:
             - configMapRef:
                 name: frontend-config
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: "devsecops-portfolio-frontend"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.observability.svc.cluster.local:4318"
+            - name: NEXT_OTEL_VERBOSE
+              value: "1"
           resources:
             requests:
               cpu: "100m"

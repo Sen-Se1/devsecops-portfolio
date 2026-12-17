@@ -10,6 +10,11 @@
     "test": "jest"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.9.1",
+    "@opentelemetry/api-logs": "^0.223.3",
+    "@opentelemetry/instrumentation": "^0.223.3",
+    "@opentelemetry/sdk-logs": "^0.223.3",
+    "@vercel/otel": "^2.3.0",
     "next": "^16.4.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"

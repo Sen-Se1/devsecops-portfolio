@@ -55,4 +55,4 @@ USER nodejs
 
 EXPOSE 4000
 
-CMD ["node", "src/server.js"]
+CMD ["node", "--require", "src/tracing.js", "src/server.js"]

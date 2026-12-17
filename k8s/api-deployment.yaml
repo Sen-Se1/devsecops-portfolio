@@ -51,6 +51,13 @@ spec:
                 name: postgres-secret
             - secretRef:
                 name: floci-secret
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: "devsecops-portfolio-api"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.observability.svc.cluster.local:4318"
+            - name: OTEL_TRACES_SAMPLER
+              value: "always_on"
           resources:
             requests:
               cpu: "100m"
