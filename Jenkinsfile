@@ -37,13 +37,13 @@ pipeline {
             steps {
                 script {
                     try {
-                        git branch: "${env.BRANCH_NAME ?: 'Activite-4'}",
+                        git branch: "${env.BRANCH_NAME ?: 'Activite-8'}",
                             url: 'https://github.com/Sen-Se1/devsecops-portfolio.git'
                     } catch (err) {
                         echo "Git plugin not available, using script fallback: ${err}"
                         sh '''
                             set -eu
-                            BRANCH="${BRANCH_NAME:-Activite-4}"
+                            BRANCH="${BRANCH_NAME:-Activite-8}"
                             rm -rf .git ./*
                             git clone --branch "$BRANCH" --single-branch \
                               https://github.com/Sen-Se1/devsecops-portfolio.git .
@@ -154,15 +154,15 @@ pipeline {
 
         stage('Security Scans') {
             parallel {
-                // stage('Gitleaks Secret Scan') {
-                //     steps {
-                //         sh '''
-                //             set -eu
-                //             docker run --rm -v "$WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
-                //               git --redact --verbose --exit-code 1 .
-                //         '''
-                //     }
-                // }
+                stage('Gitleaks Secret Scan') {
+                    steps {
+                        sh '''
+                            set -eu
+                            docker run --rm -v "$WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
+                              git --redact --verbose --exit-code 1 .
+                        '''
+                    }
+                }
                 stage('Semgrep SAST Scan') {
                     steps {
                         sh '''
@@ -181,17 +181,17 @@ pipeline {
                         '''
                     }
                 }
-                // stage('npm audit (API)') {
-                //     steps {
-                //         dir('api') {
-                //             sh '''
-                //                 set -eu
-                //                 npm audit --omit=dev --json > npm-audit-api.json || true
-                //                 node ../ci/npm-audit-gate.js "$NPM_AUDIT_LEVEL" < npm-audit-api.json
-                //             '''
-                //         }
-                //     }
-                // }
+                stage('npm audit (API)') {
+                    steps {
+                        dir('api') {
+                            sh '''
+                                set -eu
+                                npm audit --omit=dev --json > npm-audit-api.json || true
+                                node ../ci/npm-audit-gate.js "$NPM_AUDIT_LEVEL" < npm-audit-api.json
+                            '''
+                        }
+                    }
+                }
             }
             post {
                 always {
