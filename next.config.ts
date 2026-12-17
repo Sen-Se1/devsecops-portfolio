@@ -14,10 +14,8 @@ const nextConfig: NextConfig = {
   },
   allowedDevOrigins: ["192.168.122.125"],
   output: "standalone",
-  // Enable OpenTelemetry instrumentation hook (loads instrumentation.js on server start)
-  experimental: {
-    instrumentationHook: true,
-  },
+  // instrumentation.js is loaded automatically in Next.js 16+
+  // No experimental flag needed — instrumentationHook was removed in v15
 };
 
 export default nextConfig;
