@@ -1963,7 +1963,8 @@ node node_modules/prisma/build/index.js migrate resolve --applied 20261027192821
 **Verification (live K3s):**
 
 ```bash
-kubectl kustomize devsecops-portfolio-gitops/overlays/production | grep -A2 'kind: Job'
+cd ~/Desktop/devsecops-portfolio-gitops
+kubectl kustomize overlays/production | grep -A2 'kind: Job'
 # kind: Job / name: db-migrate
 # argocd.argoproj.io/hook: PreSync
 
