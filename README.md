@@ -1983,3 +1983,125 @@ kubectl logs job/db-migrate -n devsecops-portfolio
 
 > These changes are currently local: nothing was committed or pushed in either repository.
 
+---
+
+## XLIV. Monitoring applicatif
+
+### 219. Installer Prometheus dans le cluster
+
+**Objective:** install a Prometheus server in K3s, scraping the cluster and the node exporter, with resource requests/limits and a non-root security context that satisfy the cluster-wide Kyverno policies.
+
+**Helm repositories:**
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update prometheus-community
+```
+
+**Values:** `k8s/prometheus-values.yaml` (small single-node profile):
+
+- `server.retention: 7d`, no PVC (`emptyDir`) — this is a demo cluster;
+- `server.resources`: requests `100m`/`256Mi`, limits `500m`/`512Mi`;
+- config-reloader also has requests/limits (required by Kyverno);
+- `alertmanager`, `kube-state-metrics` and `pushgateway` disabled;
+- `prometheus-node-exporter` kept with `50m`/`64Mi` → `200m`/`128Mi`.
+
+**Install:**
+
+```bash
+kubectl create namespace monitoring
+helm upgrade --install prometheus prometheus-community/prometheus \
+  --version 31.3.1 -n monitoring -f k8s/prometheus-values.yaml --wait
+```
+
+```
+NAME         NAMESPACE    STATUS    CHART               APP VERSION
+prometheus   monitoring   deployed  prometheus-31.3.1   v3.17.0
+```
+
+**Verification:**
+
+```bash
+kubectl get pods -n monitoring
+# prometheus-prometheus-node-exporter-...  1/1  Running
+# prometheus-server-...                    2/2  Running  (config-reloader + server)
+
+kubectl port-forward -n monitoring svc/prometheus-server 9090:80
+curl -s 'http://127.0.0.1:9090/api/v1/query?query=up' | python3 -m json.tool
+# "status": "success", "job": "kubernetes-nodes" ... "value": [..., "1"]
+```
+
+Prometheus is reachable in-cluster at `prometheus-server.monitoring.svc.cluster.local:80`.
+
+---
+
+### 220. Installer Grafana et le connecter à Prometheus
+
+**Objective:** install Grafana in the same namespace and provision the Prometheus datasource automatically, so no manual "Add data source" step is needed.
+
+**Helm repository:**
+
+```bash
+helm repo add grafana https://grafana.github.io/helm-charts
+helm repo update grafana
+```
+
+**Values:** `k8s/grafana-values.yaml`:
+
+- `datasources.datasources.yaml` provisions a `Prometheus` datasource (`type: prometheus`, `access: proxy`) pointing at `http://prometheus-server.monitoring.svc.cluster.local:80`, marked `isDefault`, `editable: false`;
+- `persistence.enabled: false` and `initChownData.enabled: false` — no root init container and nothing to preserve across restarts;
+- `testFramework.enabled: false`, resources `100m`/`128Mi` → `300m`/`256Mi`;
+- HTTPS ingress on `grafana.portfolio.local` (Traefik, TLS).
+
+**TLS:** `k8s/tls.yaml` now also contains a `Certificate` `grafana-portfolio-tls` issued by the existing `portfolio-ca-issuer` into the `monitoring` namespace (`Ready: True`, secret `grafana-portfolio-tls`).
+
+**Install:**
+
+```bash
+helm upgrade --install grafana grafana/grafana \
+  --version 10.5.15 -n monitoring -f k8s/grafana-values.yaml --wait
+```
+
+```
+NAME      NAMESPACE    STATUS    CHART            APP VERSION
+grafana   monitoring   deployed  grafana-10.5.15  12.3.1
+```
+
+**Verification:**
+
+```bash
+# 1. Datasource provisioned from the ConfigMap
+kubectl get cm grafana -n monitoring -o jsonpath='{.data.datasources\.yaml}'
+# name: Prometheus / type: prometheus / access: proxy
+# url: http://prometheus-server.monitoring.svc.cluster.local:80 / isDefault: true
+
+# 2. Grafana API sees it
+kubectl port-forward -n monitoring svc/grafana 3000:80
+curl -u admin:admin123 http://127.0.0.1:3000/api/datasources
+# "name": "Prometheus", "type": "prometheus", "isDefault": true
+
+# 3. Query Prometheus THROUGH Grafana (proves the connection, not just the config)
+curl -u admin:admin123 \
+  'http://127.0.0.1:3000/api/datasources/proxy/1/api/v1/query?query=up'
+# "status": "success", ... "job": "kubernetes-nodes", "value": [..., "1"]
+
+# 4. HTTPS ingress
+curl -k --resolve grafana.portfolio.local:443:192.168.122.115 \
+  https://grafana.portfolio.local/api/health
+# {"database":"ok","version":"12.3.1",...}
+```
+
+**Client DNS:** `grafana.portfolio.local` is a lab-only hostname, it is not in public DNS. Add it on the machine running the browser (like the existing `portfolio.local` entry):
+
+```bash
+echo "192.168.122.115  grafana.portfolio.local" | sudo tee -a /etc/hosts
+getent hosts grafana.portfolio.local
+# 192.168.122.115  grafana.portfolio.local
+```
+
+Then reopen `https://grafana.portfolio.local` and accept the self-signed certificate issued by `portfolio-local-ca` (the same CA already used for `portfolio.local`). If the browser cached the failed lookup, restart it or clear its DNS cache.
+
+**Result:** both releases are `deployed` in `monitoring`; Prometheus scrapes the K3s node and pods; Grafana is provisioned with a default Prometheus datasource and a successful proxy query returns live `up` samples. Grafana UI: `https://grafana.portfolio.local` (`admin` / `admin123` — demo credentials, change them outside this lab).
+
+**Lighter profile note:** Alertmanager, kube-state-metrics and pushgateway are disabled to keep the single-node cluster small; they can be re-enabled in `k8s/prometheus-values.yaml` without changing the Grafana datasource.
+

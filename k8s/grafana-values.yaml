@@ -1,0 +1,44 @@
+replicas: 1
+testFramework:
+  enabled: false
+persistence:
+  enabled: false
+initChownData:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+
+adminUser: admin
+adminPassword: "admin123"  # demo only — override in real deployments
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.monitoring.svc.cluster.local:80
+        isDefault: true
+        editable: false
+
+ingress:
+  enabled: true
+  ingressClassName: traefik
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  hosts:
+    - grafana.portfolio.local
+  path: /
+  pathType: Prefix
+  tls:
+    - secretName: grafana-portfolio-tls
+      hosts:
+        - grafana.portfolio.local
