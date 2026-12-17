@@ -77,8 +77,6 @@ pipeline {
             }
         }
 
-        // Order: test frontend -> test API -> security scans -> build images
-        // -> SBOM -> sign images -> publish images -> update GitOps repo
         stage('Test Frontend') {
             steps {
                 sh 'npm test -- --runInBand --ci --reporters=default --reporters=jest-junit'

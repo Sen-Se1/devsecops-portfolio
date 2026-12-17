@@ -1,0 +1,5 @@
+# Intentional non-compliant fixture used to demo Kyverno/Gatekeeper policy violations.
+k8s/test-non-compliant-deployment.yaml
+
+# Kyverno policy definitions contain workload patterns (anyPattern), not real workloads.
+k8s/kyverno-policies.yaml
