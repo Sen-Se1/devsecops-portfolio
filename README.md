@@ -2003,7 +2003,8 @@ helm repo update prometheus-community
 - `server.retention: 7d`, no PVC (`emptyDir`) — this is a demo cluster;
 - `server.resources`: requests `100m`/`256Mi`, limits `500m`/`512Mi`;
 - config-reloader also has requests/limits (required by Kyverno);
-- `alertmanager`, `kube-state-metrics` and `pushgateway` disabled;
+- `alertmanager` and `pushgateway` disabled;
+- `kube-state-metrics` enabled (later needed by the task 221 dashboard for pod count and restarts) with `50m`/`64Mi` → `200m`/`256Mi`;
 - `prometheus-node-exporter` kept with `50m`/`64Mi` → `200m`/`128Mi`.
 
 **Install:**
@@ -2023,6 +2024,7 @@ prometheus   monitoring   deployed  prometheus-31.3.1   v3.17.0
 
 ```bash
 kubectl get pods -n monitoring
+# prometheus-kube-state-metrics-...        1/1  Running
 # prometheus-prometheus-node-exporter-...  1/1  Running
 # prometheus-server-...                    2/2  Running  (config-reloader + server)
 
@@ -2103,5 +2105,59 @@ Then reopen `https://grafana.portfolio.local` and accept the self-signed certifi
 
 **Result:** both releases are `deployed` in `monitoring`; Prometheus scrapes the K3s node and pods; Grafana is provisioned with a default Prometheus datasource and a successful proxy query returns live `up` samples. Grafana UI: `https://grafana.portfolio.local` (`admin` / `admin123` — demo credentials, change them outside this lab).
 
-**Lighter profile note:** Alertmanager, kube-state-metrics and pushgateway are disabled to keep the single-node cluster small; they can be re-enabled in `k8s/prometheus-values.yaml` without changing the Grafana datasource.
+**Lighter profile note:** Alertmanager and pushgateway are disabled to keep the single-node cluster small; they can be re-enabled in `k8s/prometheus-values.yaml` without changing the Grafana datasource. `kube-state-metrics` is enabled since task 221 for pod/restart metrics.
+
+---
+
+### 221. Importer un dashboard de vue d'ensemble du cluster
+
+**Objective:** import a Grafana dashboard showing at least CPU, memory, pod count and container restarts, all from the Prometheus datasource provisioned in task 220.
+
+**Dashboard definition:** `k8s/grafana-dashboard.json` — uid `devsecops-cluster-overview`, title **DevSecOps Portfolio - Cluster Overview**, refresh `30s`, range `now-1h`, namespace variable from `label_values(kube_pod_info, namespace)` with "All".
+
+| Panel | Type | Prometheus expression |
+| --- | --- | --- |
+| CPU busy (%) | stat | `100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100` |
+| Memory used (GiB) | stat | `sum(node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes) / 1024^3` |
+| Pods | stat | `count(kube_pod_info{namespace=~"$namespace"})` |
+| Restarts (last 1h) | stat | `sum(increase(kube_pod_container_status_restarts_total{namespace=~"$namespace"}[1h]))` |
+| CPU busy by node (%) | timeseries | `100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100` |
+| Memory working set by namespace (GiB) | timeseries | `sum by (namespace) (container_memory_working_set_bytes{namespace=~"$namespace",container!=""}) / 1024^3` |
+
+**Import via the Grafana API** (port-forward already running as in task 220):
+
+```bash
+python3 - <<'PY'
+import json
+d = json.load(open('k8s/grafana-dashboard.json'))
+json.dump({'dashboard': d, 'overwrite': True,
+           'message': 'imported from k8s/grafana-dashboard.json'},
+          open('/tmp/dashboard-payload.json', 'w'))
+PY
+curl -s -u admin:admin123 -H 'Content-Type: application/json' \
+  -X POST http://127.0.0.1:3000/api/dashboards/db \
+  --data-binary @/tmp/dashboard-payload.json | python3 -m json.tool
+# {"status":"success","uid":"devsecops-cluster-overview","url":"/d/devsecops-cluster-overview/devsecops-portfolio-cluster-overview",...}
+```
+
+The same JSON can also be imported from the Grafana UI: **Dashboards → New → Import → Upload JSON file**. It is stored in the repository so the dashboard is reproducible and versioned.
+
+**Verification:**
+
+```bash
+curl -s -u admin:admin123 \
+  http://127.0.0.1:3000/api/dashboards/uid/devsecops-cluster-overview | python3 -c \
+  "import json,sys; d=json.load(sys.stdin); print(d['dashboard']['title']); print([p['title'] for p in d['dashboard']['panels']])"
+# DevSecOps Portfolio - Cluster Overview
+# ['CPU busy (%)', 'Memory used (GiB)', 'Pods', 'Restarts (last 1h)', ...]
+
+# Values returned live through the Grafana proxy at capture time
+# CPU busy: 22.6 %   |   Memory used: 4.8 GiB   |   Pods: 51   |   Restarts: 0
+```
+
+**Dashboard screenshot:** `images/221-grafana-dashboard.png`
+
+![Grafana dashboard — CPU, memory, pods and restarts](images/96-grafana-dashboard.png)
+
+Open it directly at `http://127.0.0.1:3000/d/devsecops-cluster-overview/devsecops-portfolio-cluster-overview` while the port-forward is active, or via the HTTPS ingress at `https://grafana.portfolio.local/d/devsecops-cluster-overview/devsecops-portfolio-cluster-overview` once the `/etc/hosts` entry from task 220 is in place.
 

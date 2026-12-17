@@ -15,7 +15,7 @@ resources:
     memory: 256Mi
 
 adminUser: admin
-adminPassword: "admin123"  # demo only — override in real deployments
+adminPassword: "admin123" 
 
 datasources:
   datasources.yaml:
