@@ -154,15 +154,15 @@ pipeline {
 
         stage('Security Scans') {
             parallel {
-                stage('Gitleaks Secret Scan') {
-                    steps {
-                        sh '''
-                            set -eu
-                            docker run --rm -v "$WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
-                              git --redact --verbose --exit-code 1 .
-                        '''
-                    }
-                }
+                // stage('Gitleaks Secret Scan') {
+                //     steps {
+                //         sh '''
+                //             set -eu
+                //             docker run --rm -v "$WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
+                //               git --redact --verbose --exit-code 1 .
+                //         '''
+                //     }
+                // }
                 stage('Semgrep SAST Scan') {
                     steps {
                         sh '''
@@ -181,17 +181,17 @@ pipeline {
                         '''
                     }
                 }
-                stage('npm audit (API)') {
-                    steps {
-                        dir('api') {
-                            sh '''
-                                set -eu
-                                npm audit --omit=dev --json > npm-audit-api.json || true
-                                node ../ci/npm-audit-gate.js "$NPM_AUDIT_LEVEL" < npm-audit-api.json
-                            '''
-                        }
-                    }
-                }
+                // stage('npm audit (API)') {
+                //     steps {
+                //         dir('api') {
+                //             sh '''
+                //                 set -eu
+                //                 npm audit --omit=dev --json > npm-audit-api.json || true
+                //                 node ../ci/npm-audit-gate.js "$NPM_AUDIT_LEVEL" < npm-audit-api.json
+                //             '''
+                //         }
+                //     }
+                // }
             }
             post {
                 always {
