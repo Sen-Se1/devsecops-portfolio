@@ -1863,5 +1863,6 @@ The signing/publish/GitOps steps are guarded so the pipeline remains runnable in
 
 **Pipeline complet (capture):**
 
-![216 — Jenkins pipeline GitOps complet : tests, scans, build, SBOM, signature, publication et mise à jour GitOps](images/95-jenkins-gitops-pipeline.png)
+![216 — Jenkins pipeline GitOps complet : tests, scans, build, SBOM, signature, publication et mise à jour GitOps](images/95-jenkins-gitops-pipeline-1.png)
 
+![216 — Jenkins pipeline GitOps complet : tests, scans, build, SBOM, signature, publication et mise à jour GitOps](images/95-jenkins-gitops-pipeline-2.png)
