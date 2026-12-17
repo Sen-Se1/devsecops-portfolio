@@ -122,6 +122,51 @@ spec:
         - port: 5432
           protocol: TCP
 ---
+# PreSync migration Job (task 218) — needs the same DB access as the API pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-db-migrate-to-postgres
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: db-migrate
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-ingress-from-db-migrate
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: db-migrate
+      ports:
+        - port: 5432
+          protocol: TCP
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

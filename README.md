@@ -1826,7 +1826,7 @@ test frontend
 | Checkout | `git` | `git clone` |
 | Test reports | `junit` | archive XML |
 | Build images | `docker.build` | `docker build` |
-| Trivy results in Jenkins UI | `recordIssues` (Warnings NG) | archive JSON |
+| Trivy results in Jenkins UI | not used (no Warnings NG plugin) | archive JSON reports as build artifacts |
 | Registry login/push | `docker.withRegistry` + `withCredentials` | `docker login` + `docker push` |
 | Cosign / GitOps credentials | `withCredentials` | env/file credentials |
 | Gitleaks, Semgrep, npm audit, Syft, Cosign, GitOps commit | no dedicated plugin | `sh` scripts |
@@ -1869,8 +1869,6 @@ The signing/publish/GitOps steps are guarded so the pipeline remains runnable in
 
 ---
 
-## XLII. Vérification de la reconciliation GitOps
-
 ### 217. Vérifier qu'Argo CD détecte la nouvelle version et met à jour l'application dans K3s
 
 **Objective:** confirm that a version pushed to the GitOps repository is picked up by Argo CD and applied automatically to the K3s cluster — without any `kubectl apply` from CI.
@@ -1912,4 +1910,75 @@ kubectl get deploy -n devsecops-portfolio \
 | production | `devsecops-portfolio-production` | `7d1301f` | ✅ | ✅ (API `8baaab40`, frontend digest) |
 
 The three Applications are generated from the single ApplicationSet (task 215), point at `overlays/dev`, `overlays/staging` and `overlays/production`, and use `syncPolicy.automated` (`selfHeal: true`, `prune: false`). Their history shows `initiatedBy.automated: true`, which proves the update was detected from Git and applied automatically in K3s. This is the reconciliation half of the Jenkins flow from task 216: CI only commits the new tag to the GitOps repository, Argo CD performs the deployment.
+
+---
+
+### 218. Exécuter les migrations de base de données lors de la livraison (hook Argo CD PreSync)
+
+**Objective:** run `prisma migrate deploy` automatically **before** the API Deployment is updated by Argo CD. The migration is part of the GitOps delivery, not a manual `kubectl` step and not something Jenkins executes against the cluster.
+
+**Choice:** an Argo CD `PreSync` hook Kubernetes `Job` stored in the GitOps repository (task 216 ends with a commit to that repository; Argo CD then reconciles it).
+
+| File | Role |
+|---|---|
+| `devsecops-portfolio-gitops/overlays/production/db-migrate-job.yaml` | PreSync hook Job (new) |
+| `devsecops-portfolio-gitops/overlays/production/kustomization.yaml` | adds the Job as a resource + patches its image to the API image |
+| `devsecops-portfolio-gitops/scripts/promote.sh` | also updates the Job image on promotion (tested with a local fake origin) |
+| `k8s/network-policy.yaml` (this repo) | allows the Job pod to reach PostgreSQL despite `default-deny-all` |
+
+**Job — key manifest lines:**
+
+```yaml
+metadata:
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: portfolio-sa
+      containers:
+        - name: prisma-migrate
+          image: sen5e1/devsecops-portfolio-api:<same tag as the API Deployment>
+          command: [node, node_modules/prisma/build/index.js, migrate, deploy]
+          envFrom:
+            - secretRef: {name: postgres-secret}
+```
+
+- The Prisma CLI is already inside the API image; `npm`/`npx` are removed from its runner stage, so the CLI is invoked with `node`.
+- The Job uses the **same image** as the API Deployment. The Jenkins `sed` rule (`devsecops-portfolio-api:<tag>`) and `promote.sh` both update both values, so a migration can never run against a different API version.
+- `BeforeHookCreation` deletes the previous hook on the next sync, so migrations re-run on **every** delivery; `prisma migrate deploy` is idempotent.
+- `default-deny-all` in the namespace blocked egress from the Job pod (`P1001`), so two explicit `NetworkPolicy` rules were added for `app: db-migrate` ↔ `app: postgres:5432` (mirroring the existing API rules).
+
+**One-time baseline:** the live `portfolio` database already had tables but no `_prisma_migrations` tracking table, so the first run returned `P3005`. It was baselined once with the same image and secret:
+
+```
+node node_modules/prisma/build/index.js migrate resolve --applied 20261027192821_init
+# Migration 20261027192821_init marked as applied.
+```
+
+**Verification (live K3s):**
+
+```bash
+kubectl kustomize devsecops-portfolio-gitops/overlays/production | grep -A2 'kind: Job'
+# kind: Job / name: db-migrate
+# argocd.argoproj.io/hook: PreSync
+
+kubectl get job db-migrate -n devsecops-portfolio
+# NAME         COMPLETIONS   DURATION   AGE
+# db-migrate   1/1           9s         9s
+
+kubectl logs job/db-migrate -n devsecops-portfolio
+# 1 migration found in prisma/migrations
+# No pending migrations to apply.
+```
+
+**Result:** the rendered production overlay contains a `PreSync` hook Job using the exact API image; running it against the live database completed (`1/1`) with `No pending migrations to apply.`. Once these GitOps changes are pushed, Argo CD will create and run this Job automatically before each sync, then roll the new API image.
+
+**Scope:** the hook is attached to the `production` overlay only, because `portfolio-dev` and `portfolio-staging` have no PostgreSQL Service in this cluster. Add the same Job to an overlay once that environment has a reachable database.
+
+> These changes are currently local: nothing was committed or pushed in either repository.
 
