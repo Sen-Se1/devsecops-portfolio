@@ -5,6 +5,7 @@ const helmet = require("helmet");
 const apiRoutes = require("./routes");
 const ApiError = require("./utils/ApiError");
 const errorHandler = require("./middleware/errorHandler");
+const { metricsMiddleware } = require("./middleware/metrics");
 
 // Stateless JSON API: no cookies or sessions, CORS credentials disabled, so CSRF does not apply.
 // nosemgrep: javascript.express.security.audit.express-check-csurf-middleware-usage.express-check-csurf-middleware-usage
@@ -24,6 +25,9 @@ app.use(
 
 app.use(helmet());
 app.use(express.json({ limit: "10kb" }));
+
+// Observe every served request (including 404/500) before routing it.
+app.use(metricsMiddleware);
 
 app.use("/api", apiRoutes);
 

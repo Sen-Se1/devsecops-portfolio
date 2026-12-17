@@ -2161,3 +2161,59 @@ curl -s -u admin:admin123 \
 
 Open it directly at `http://127.0.0.1:3000/d/devsecops-cluster-overview/devsecops-portfolio-cluster-overview` while the port-forward is active, or via the HTTPS ingress at `https://grafana.portfolio.local/d/devsecops-cluster-overview/devsecops-portfolio-cluster-overview` once the `/etc/hosts` entry from task 220 is in place.
 
+---
+
+### 222. Exposer des métriques applicatives dans l'API
+
+**Objective:** add a `GET /api/metrics` route that exposes HTTP request count, errors and latency in Prometheus text exposition format, without adding a dependency to the API image.
+
+**Implementation:**
+
+- `api/src/middleware/metrics.js` — in-memory registry + middleware installed in `api/src/app.js` before the routers. On `res.on("finish")` it records the method, the **route pattern** (not the raw URL, to keep cardinality low), the status code and the duration from `process.hrtime.bigint()`. The scrape endpoint itself is excluded.
+- `api/src/routes/metricsRoutes.js` — mounted at `/api/metrics` by `api/src/routes/index.js`, returns `Content-Type: text/plain; version=0.0.4; charset=utf-8`.
+- Metrics:
+  - `http_requests_total{method,route,status}` — counter;
+  - `http_request_errors_total{method,route,status}` — counter, only for `status >= 400`;
+  - `http_request_duration_seconds{method,route}` — histogram with buckets `0.005 … 10` + `+Inf`, `_sum` and `_count`.
+- `api/tests/metrics.test.js` — covers the three families and confirms that the scrape request is not self-counted.
+
+**Scrape configuration:** the API pod template in the GitOps repo (`base/api-deployment.yaml`, mirrored in `apps/devsecops-portfolio/api-deployment.yaml`) now carries:
+
+```yaml
+prometheus.io/scrape: "true"
+prometheus.io/path: /api/metrics
+prometheus.io/port: "4000"
+```
+
+The Prometheus chart job `kubernetes-pods` uses these annotations. `k8s/network-policy.yaml` adds `allow-prometheus-to-api` so the `monitoring` namespace can reach port 4000 despite `default-deny-all`; it was applied to the cluster and the production overlay renders the annotations correctly.
+
+**Verification (locally):**
+
+```bash
+cd api
+npx jest tests/metrics.test.js --runInBand
+# Test Suites: 1 passed, 1 total — Tests: 1 passed, 1 total
+```
+
+**Exemple de métrique** returned by `curl http://localhost:4000/api/metrics` after three `GET /api/health` and one unknown route:
+
+```text
+# HELP http_requests_total Total number of HTTP requests handled by the API.
+# TYPE http_requests_total counter
+http_requests_total{method="GET",route="/api/health",status="200"} 3
+http_requests_total{method="GET",route="unmatched",status="404"} 1
+# HELP http_request_errors_total Total number of HTTP requests with a 4xx or 5xx status.
+# TYPE http_request_errors_total counter
+http_request_errors_total{method="GET",route="unmatched",status="404"} 1
+# HELP http_request_duration_seconds HTTP request latency in seconds.
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{le="0.01",method="GET",route="/api/health"} 3
+http_request_duration_seconds_bucket{le="+Inf",method="GET",route="/api/health"} 3
+http_request_duration_seconds_sum{method="GET",route="/api/health"} 0.005048
+http_request_duration_seconds_count{method="GET",route="/api/health"} 3
+```
+
+In Prometheus/Grafana the useful queries are `rate(http_requests_total[5m])`, `rate(http_request_errors_total[5m])` and `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))`.
+
+**Deployment note:** the counters live in the API process, so they reset on restart and are per-replica (Prometheus scrapes each pod separately). A new API image must be built/pushed and the GitOps annotation change committed/pushed before the live cluster starts scraping this route; neither action was performed as part of this task.
+
