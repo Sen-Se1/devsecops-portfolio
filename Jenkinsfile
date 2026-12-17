@@ -261,13 +261,6 @@ pipeline {
             post {
                 always {
                     archiveArtifacts artifacts: 'trivy-reports/*.json', allowEmptyArchive: true
-                    script {
-                        try {
-                            recordIssues enabledForFailure: true, tools: [trivy(pattern: 'trivy-reports/*.json')]
-                        } catch (err) {
-                            echo "Warnings NG/Trivy parser plugin not available: ${err}"
-                        }
-                    }
                 }
             }
         }

@@ -1,11 +1,3 @@
-# 215 — ArgoCD ApplicationSet
-# Replaces the three individual Application manifests:
-#   argocd-app.yaml / argocd-app-dev.yaml / argocd-app-staging.yaml
-#
-# Uses a List generator — one entry per environment.
-# Every parameter set is substituted into the Application template,
-# producing three identical-structure Applications that differ only
-# in name, namespace, and overlay path.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -14,7 +6,6 @@ metadata:
   labels:
     project: devsecops-portfolio
 spec:
-  # ── Generator: explicit list of environments ─────────────────
   generators:
     - list:
         elements:
@@ -33,10 +24,8 @@ spec:
             path:        overlays/production
             createNS:    "false"
 
-  # ── Template: rendered once per element ──────────────────────
   template:
     metadata:
-      # Name pattern: devsecops-portfolio-dev / -staging / -production
       name: "devsecops-portfolio-{{environment}}"
       namespace: argocd
       labels:
