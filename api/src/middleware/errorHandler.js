@@ -6,7 +6,10 @@ function errorHandler(err, req, res, next) {
   }
 
   if (statusCode >= 500) {
-    console.error("Internal Server Error:", err);
+    console.error(
+      `[correlationId=${req.correlationId || "-"}] Internal Server Error:`,
+      err,
+    );
   }
 
   return res.status(statusCode).json({

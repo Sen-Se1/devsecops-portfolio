@@ -33,7 +33,10 @@ async function submitContact(req, res, next) {
       },
     });
   } catch (err) {
-    console.error("Failed to save contact message:", err);
+    console.error(
+      `[correlationId=${req.correlationId || "-"}] Failed to save contact message:`,
+      err,
+    );
     return next(new ApiError(500, "Unable to save contact message"));
   }
 
@@ -48,7 +51,10 @@ async function submitContact(req, res, next) {
       file: req.file,
     });
   } catch (err) {
-    console.error("Failed to publish contact event to Floci:", err);
+    console.error(
+      `[correlationId=${req.correlationId || "-"}] Failed to publish contact event to Floci:`,
+      err,
+    );
     return next(new ApiError(502, "Unable to publish contact event to Floci"));
   }
 

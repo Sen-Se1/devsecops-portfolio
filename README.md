@@ -2284,6 +2284,15 @@ curl -k -u admin:admin123 --resolve grafana.portfolio.local:443:192.168.122.115 
 
 **Result:** After generating mixed `200` (`/api/health`, `/api/projects`, `/api/skills`, `/api/profile`) and `404` traffic (`200=552, 404=35`) against `https://portfolio.local`, Grafana displays `7.20 req/s`, `4.32%` error rate, `4.75 ms` p95 latency, and `2` Ready API Pods balanced evenly across `api-64896cd7c6-84mkq` and `api-64896cd7c6-z6zdb`.
 
+**Post-reboot stabilization:** after the VM was rebooted with more RAM, Prometheus initially entered `CrashLoopBackOff` (`exit 137`) while replaying its WAL with the old `512Mi` limit. `k8s/prometheus-values.yaml` was updated to `memory: 1Gi` and the release upgraded:
+
+```bash
+helm upgrade prometheus prometheus-community/prometheus -n monitoring \
+  -f k8s/prometheus-values.yaml --version 31.3.1 --wait --timeout 5m
+```
+
+Prometheus returned to `2/2 Running`, and a fresh check showed all 5 API targets `up`, `5.84 req/s`, `0%` errors, and `4.77 ms` p95.
+
 ---
 
 ### 225. Supprimer manuellement un Pod API et observer sa recréation et son impact dans le monitoring
@@ -2339,7 +2348,9 @@ Observed transition while streaming continuous HTTPS requests to `https://portfo
 **Verification:**
 
 ```bash
-# Confirm the image actually starts the preload (broken builds omit the ./ prefix)
+# Confirm the image actually starts the preload (broken builds omit the ./ prefix).
+# Pull first: the K3s nodes may have the image cached, but the workstation/VM does not.
+docker pull sen5e1/devsecops-portfolio-api:7cccb21964ba26662ee4ef1b6819bcabf491e697
 docker image inspect sen5e1/devsecops-portfolio-api:7cccb21964ba26662ee4ef1b6819bcabf491e697 \
   --format '{{json .Config.Cmd}}'
 # ["node","--require","./src/tracing.js","src/server.js"]
@@ -2352,7 +2363,7 @@ kubectl -n observability port-forward svc/jaeger 16686:16686
 # Jaeger UI → Service: devsecops-portfolio-api
 ```
 
-During verification the GitOps overlays still pinned `96d11c8…`, whose image CMD is `node --require src/tracing.js`; that build starts the API but **does not** load tracing, and Jaeger returned no traces for `devsecops-portfolio-api`. The corrected image `7cccb219…` exists on Docker Hub with the `./src/tracing.js` CMD, so the local GitOps image pins (base, apps, production, staging and the `db-migrate` Job) were updated to that tag. These local changes still need to be committed/pushed and synced by Argo CD before the API service appears in Jaeger.
+During verification the GitOps overlays still pinned `96d11c8…`, whose image CMD is `node --require src/tracing.js`; that build starts the API but **does not** load tracing, and Jaeger returned no traces for `devsecops-portfolio-api`. The corrected image `7cccb219…` exists on Docker Hub with the `./src/tracing.js` CMD, and a dev pod was observed running that preload. However, `overlays/dev` intentionally has no `OTEL_EXPORTER_OTLP_ENDPOINT`, so those spans are sent to `localhost:4318` and do not reach Jaeger. The local GitOps image pins (base, apps, production, staging and the `db-migrate` Job) were therefore updated to `7cccb219…`; these changes still need to be committed/pushed and synced by Argo CD before the API service appears in Jaeger.
 
 ---
 
@@ -2391,4 +2402,48 @@ Jaeger returned:
 ```
 
 Sampled traces contained frontend spans such as `LoadComponents.loadComponents`, confirming that instrumentation.js, the OTel Collector, and Jaeger are connected end-to-end. The instrumentation source needed no further change; the GitOps base/apps frontend pins were moved to the corrected `7cccb219…` tag together with the API fix, and Argo CD must sync them for the new image to become active.
+
+---
+
+### 228. Ajoutez un correlation ID transmis du frontend Next.js à l'API Express et présent dans les logs
+
+**Objective:** attach one `X-Correlation-ID` value to every frontend → API call so a request can be followed from the Next.js application into Express logs and error logs.
+
+**Frontend (`lib/api.ts`):**
+
+- `createCorrelationId()` generates a fresh ID per request using Web Crypto `randomUUID()` (with a `getRandomValues()`/random fallback for older test environments).
+- `withCorrelationId()` adds `X-Correlation-ID` to both the generic `apiRequest()` GET helper and the `submitContact()` POST helper.
+- API failures include the ID in the thrown error message, e.g. `API request failed: /api/projects (500) correlationId=<id>`, so browser/server errors can be matched to the API log line.
+
+**API:**
+
+- `api/src/middleware/correlation.js` is mounted before metrics/routes in `api/src/app.js`.
+- It accepts only safe values (`^[A-Za-z0-9._:-]{1,128}$`); missing or unsafe values are replaced with a generated UUID.
+- It sets `req.correlationId` / `res.locals.correlationId`, echoes the validated ID in the response `X-Correlation-ID` header, and logs a structured JSON line on `res.on("finish")`:
+  ```json
+  {"level":"info","msg":"request completed","correlationId":"frontend-228","method":"GET","route":"/api/health","status":200,"durationMs":2.31}
+  ```
+- `api/src/middleware/errorHandler.js` prefixes 5xx logs with `[correlationId=<id>]`, and `api/src/controllers/contactController.js` does the same for contact persistence/Floci failures.
+- CORS now explicitly allows `Content-Type` and `X-Correlation-ID`.
+
+**Verification:**
+
+```bash
+# API middleware tests (valid, generated, unsafe, and 404 cases)
+cd api && npx jest tests/correlation.test.js --runInBand
+# 4 passed, 4 total
+
+# Frontend propagation tests (GET, POST, and error message)
+cd .. && npx jest __tests__/correlation.test.js --runInBand
+# 3 passed, 3 total
+
+# After the new image is deployed:
+curl -i -H 'X-Correlation-ID: frontend-228' https://portfolio.local/api/health
+# x-correlation-id: frontend-228
+
+kubectl -n devsecops-portfolio logs deploy/api | grep frontend-228
+# {"level":"info","msg":"request completed","correlationId":"frontend-228",...}
+```
+
+The change is source-only; no image was built or pushed as part of this task.
 
