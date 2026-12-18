@@ -1,4 +1,11 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
+// lib/api.ts uses next/cache's io() to keep crypto.randomUUID() out of the
+// prerender. It resolves immediately outside Next, so mock it in this unit test
+// rather than loading Next's server-only modules into jsdom.
+jest.mock("next/cache", () => ({
+  io: jest.fn().mockResolvedValue(undefined),
+}));
+
 const CORRELATION_HEADER = "X-Correlation-ID";
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 

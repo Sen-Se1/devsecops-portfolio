@@ -1,3 +1,5 @@
+import { io } from "next/cache";
+
 const API_URL = process.env.API_URL || "http://localhost:4000";
 
 /**
@@ -24,8 +26,8 @@ export function createCorrelationId(): string {
 }
 
 function withCorrelationId(
-  headers: Record<string, string> = {},
-  correlationId: string = createCorrelationId(),
+  headers: Record<string, string>,
+  correlationId: string,
 ): Record<string, string> {
   return {
     ...headers,
@@ -57,6 +59,10 @@ export interface ContactResponse {
 }
 
 async function apiRequest<T>(endpoint: string): Promise<T> {
+  // Cache Components treats crypto.randomUUID() as an unstable value. io()
+  // suspends during prerendering so the ID is produced at request time; it
+  // resolves immediately in real requests, cache scopes and the browser.
+  await io();
   const correlationId = createCorrelationId();
   const response = await fetch(`${API_URL}${endpoint}`, {
     cache: "no-store",
@@ -87,6 +93,7 @@ export function getProfile<T = Record<string, unknown>>(): Promise<T> {
 export async function submitContact(
   payload: ContactPayload
 ): Promise<ContactResponse> {
+  await io();
   const correlationId = createCorrelationId();
   const response = await fetch(`${API_URL}/api/contact`, {
     method: "POST",

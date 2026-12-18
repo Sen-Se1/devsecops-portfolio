@@ -2445,5 +2445,21 @@ kubectl -n devsecops-portfolio logs deploy/api | grep frontend-228
 # {"level":"info","msg":"request completed","correlationId":"frontend-228",...}
 ```
 
-The change is source-only; no image was built or pushed as part of this task.
+**Cache Components build fix:** the first CI image build failed during `next build`:
+
+```text
+Error: Route "/": Next.js encountered the unstable value `crypto.randomUUID()` while prerendering.
+    at c (lib/api.ts:12:22) → d (lib/api.ts:60:25) → i (components/Skills.tsx:4:28)
+```
+
+With `cacheComponents: true`, synchronous unstable reads such as `crypto.randomUUID()`, `Date.now()` and `Math.random()` are rejected in the static shell. `lib/api.ts` now calls `await io()` from `next/cache` immediately before generating the ID in both `apiRequest()` and `submitContact()`. `io()` suspends during prerendering, so the ID is computed at request time inside the existing `<Suspense>` boundaries (`app/page.tsx`, `app/projects/page.tsx`, `app/projects/[project-name]/page.tsx`), and resolves immediately during real requests, in cache scopes and in the browser. The frontend unit test mocks `next/cache` so the correlation logic still runs in jsdom.
+
+```bash
+npm run build
+# ✓ Compiled successfully in 1634ms
+# ✓ Generating static pages using 7 workers (6/6)
+#   ◐ /   ◐ /projects   ◐ /projects/[project-name]   (Partial Prerender)
+```
+
+No image was built or pushed locally as part of this task; CI builds the image from these sources.
 
