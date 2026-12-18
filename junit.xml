@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuites name="jest tests" tests="3" failures="0" errors="0" time="0.774">
-  <testsuite name="frontend correlation ID propagation" errors="0" failures="0" skipped="0" timestamp="2026-12-18T19:12:19" time="0.243" tests="3">
+<testsuites name="jest tests" tests="3" failures="0" errors="0" time="0.951">
+  <testsuite name="frontend correlation ID propagation" errors="0" failures="0" skipped="0" timestamp="2026-12-18T19:17:02" time="0.311" tests="3">
     <testcase classname="frontend correlation ID propagation adds a fresh correlation ID to every GET request" name="frontend correlation ID propagation adds a fresh correlation ID to every GET request" time="0.005">
     </testcase>
-    <testcase classname="frontend correlation ID propagation adds the correlation ID alongside Content-Type on POST" name="frontend correlation ID propagation adds the correlation ID alongside Content-Type on POST" time="0.002">
+    <testcase classname="frontend correlation ID propagation adds the correlation ID alongside Content-Type on POST" name="frontend correlation ID propagation adds the correlation ID alongside Content-Type on POST" time="0.001">
     </testcase>
-    <testcase classname="frontend correlation ID propagation includes the correlation ID in API failure errors for debugging" name="frontend correlation ID propagation includes the correlation ID in API failure errors for debugging" time="0.005">
+    <testcase classname="frontend correlation ID propagation includes the correlation ID in API failure errors for debugging" name="frontend correlation ID propagation includes the correlation ID in API failure errors for debugging" time="0.006">
     </testcase>
   </testsuite>
 </testsuites>

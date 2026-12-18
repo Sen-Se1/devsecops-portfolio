@@ -7,7 +7,8 @@ function errorHandler(err, req, res, next) {
 
   if (statusCode >= 500) {
     console.error(
-      `[correlationId=${req.correlationId || "-"}] Internal Server Error:`,
+      "[correlationId=%s] Internal Server Error:",
+      req.correlationId || "-",
       err,
     );
   }
