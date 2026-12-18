@@ -29,6 +29,8 @@ RUN npm ci --omit=dev
 
 FROM node:22-alpine AS runner
 
+RUN apk upgrade --no-cache
+
 WORKDIR /app
 
 ENV NODE_ENV=production
