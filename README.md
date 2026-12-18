@@ -2423,7 +2423,7 @@ Sampled traces contained frontend spans such as `LoadComponents.loadComponents`,
   ```json
   {"level":"info","msg":"request completed","correlationId":"frontend-228","method":"GET","route":"/api/health","status":200,"durationMs":2.31}
   ```
-- `api/src/middleware/errorHandler.js` prefixes 5xx logs with `[correlationId=<id>]`, and `api/src/controllers/contactController.js` does the same for contact persistence/Floci failures.
+- `api/src/middleware/errorHandler.js` prefixes 5xx logs with `[correlationId=<id>]`, and `api/src/controllers/contactController.js` does the same for contact persistence/Floci failures. Those calls use literal format strings (`"[correlationId=%s] …"`) with the ID as a separate argument, so request-controlled data cannot forge the log message (`semgrep` `unsafe-formatstring` stays clean).
 - CORS now explicitly allows `Content-Type` and `X-Correlation-ID`.
 
 **Verification:**
