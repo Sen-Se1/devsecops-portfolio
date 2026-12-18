@@ -2315,3 +2315,80 @@ Observed transition while streaming continuous HTTPS requests to `https://portfo
 - **Self-healing & Pod swap visible in charts:** **Ready API Pods** dipped `2 -> 1 -> 2` in the sparkline during replacement. In **HTTP Requests by API Pod (req/s)**, `api-64896cd7c6-84mkq` disappeared upon termination while `api-64896cd7c6-rhlfv` was automatically discovered by Prometheus (`up` at `http://10.42.0.128:4000/api/metrics`) and took half of the traffic (`2.378 req/s` vs `2.797 req/s` on `api-64896cd7c6-z6zdb`).
 - **Process counter reset:** As documented in task 222, `api-64896cd7c6-rhlfv` started with fresh in-memory counters from `0`, handled cleanly by Prometheus `rate()` without producing negative counter-reset spikes.
 
+---
+
+## XLV.  OpenTelemetry et traces distribuées
+
+### 226. Instrumentez l'API Express avec OpenTelemetry
+
+**Objective:** produce distributed traces for the Express API and export them through the in-cluster OTel Collector to Jaeger.
+
+**Implementation:**
+
+- `api/src/tracing.js` starts the OTel `NodeSDK` with `getNodeAutoInstrumentations()` (HTTP, Express, DNS, Prisma, etc.), a resource (`service.name`, `service.version`, `deployment.environment`), and an OTLP/HTTP exporter.
+- `api/Dockerfile` starts the service with `CMD ["node", "--require", "./src/tracing.js", "src/server.js"]` so instrumentation is installed before Express is loaded. The `./` prefix is required: `node --require src/tracing.js` fails with `MODULE_NOT_FOUND`.
+- Runtime configuration is injected by the GitOps overlays (`overlays/production/kustomization.yaml`, `overlays/staging/kustomization.yaml`):
+  ```yaml
+  OTEL_SERVICE_NAME=devsecops-portfolio-api
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability.svc.cluster.local:4318
+  OTEL_TRACES_SAMPLER=always_on
+  ```
+- Dependencies added to `api/package.json`: `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http`, `@opentelemetry/auto-instrumentations-node`, `@opentelemetry/resources`, `@opentelemetry/semantic-conventions`.
+- The collector pipeline is defined in `k8s/otel-stack.yaml`: OTLP/HTTP `:4318` → `memory_limiter` + `batch` → Jaeger OTLP/gRPC `:4317` (with a `debug` exporter for troubleshooting).
+
+**Verification:**
+
+```bash
+# Confirm the image actually starts the preload (broken builds omit the ./ prefix)
+docker image inspect sen5e1/devsecops-portfolio-api:7cccb21964ba26662ee4ef1b6819bcabf491e697 \
+  --format '{{json .Config.Cmd}}'
+# ["node","--require","./src/tracing.js","src/server.js"]
+
+# After the GitOps pin is synced:
+kubectl -n devsecops-portfolio logs deploy/api | grep tracing
+# [tracing] OpenTelemetry started — service=devsecops-portfolio-api exporter=http://otel-collector.observability.svc.cluster.local:4318
+
+kubectl -n observability port-forward svc/jaeger 16686:16686
+# Jaeger UI → Service: devsecops-portfolio-api
+```
+
+During verification the GitOps overlays still pinned `96d11c8…`, whose image CMD is `node --require src/tracing.js`; that build starts the API but **does not** load tracing, and Jaeger returned no traces for `devsecops-portfolio-api`. The corrected image `7cccb219…` exists on Docker Hub with the `./src/tracing.js` CMD, so the local GitOps image pins (base, apps, production, staging and the `db-migrate` Job) were updated to that tag. These local changes still need to be committed/pushed and synced by Argo CD before the API service appears in Jaeger.
+
+---
+
+### 227. Instrumentez le frontend Next.js avec OpenTelemetry
+
+**Objective:** instrument the Next.js frontend automatically and correlate frontend traces with the API in the same Jaeger backend.
+
+**Implementation:**
+
+- `instrumentation.js` exports `register()` and calls `@vercel/otel`'s `registerOTel()` only in the Node.js runtime. The exporter is `otlp`, so `OTEL_EXPORTER_OTLP_ENDPOINT` controls the destination.
+- `next.config.ts` needs no experimental flag: Next.js 16 loads `instrumentation.js` automatically (`instrumentationHook` was removed in Next.js 15+).
+- Dependencies added to the root `package.json`: `@vercel/otel`, `@opentelemetry/api`, `@opentelemetry/api-logs`, `@opentelemetry/instrumentation`, `@opentelemetry/sdk-logs`.
+- Runtime configuration from the production/staging overlays:
+  ```yaml
+  OTEL_SERVICE_NAME=devsecops-portfolio-frontend
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability.svc.cluster.local:4318
+  NEXT_OTEL_VERBOSE=1
+  ```
+
+**Verification:**
+
+A temporary Grafana `jaeger` datasource (`http://jaeger.observability.svc.cluster.local:16686`) was created through the Grafana API, then removed after the check:
+
+```bash
+curl -k -u admin:admin123 --resolve grafana.portfolio.local:443:192.168.122.115 \
+  -H 'Content-Type: application/json' -X POST https://grafana.portfolio.local/api/datasources \
+  --data '{"name":"temp-jaeger-verify","type":"jaeger","url":"http://jaeger.observability.svc.cluster.local:16686","access":"proxy","isDefault":false}'
+# GET /api/datasources/proxy/uid/<uid>/api/services
+# DELETE /api/datasources/uid/<uid>
+```
+
+Jaeger returned:
+
+```json
+{"data":["devsecops-portfolio-frontend"],"total":1,"limit":0,"offset":0,"errors":null}
+```
+
+Sampled traces contained frontend spans such as `LoadComponents.loadComponents`, confirming that instrumentation.js, the OTel Collector, and Jaeger are connected end-to-end. The instrumentation source needed no further change; the GitOps base/apps frontend pins were moved to the corrected `7cccb219…` tag together with the API fix, and Argo CD must sync them for the new image to become active.
+
