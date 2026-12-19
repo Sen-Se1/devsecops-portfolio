@@ -2656,3 +2656,70 @@ sleep 4; curl -s http://127.0.0.1:13100/ready; kill $PF
 **Grafana datasource:** added `Loki` (`uid: loki`, `http://loki.observability.svc.cluster.local:3100`) to `k8s/grafana-values.yaml` and applied (`helm upgrade grafana ... --reuse-values` not used; full values file reapplied). Grafana health check reports `Data source successfully connected.` (`/api/datasources/uid/loki/health` → `OK`). The existing API dashboard was re-confirmed present after the Grafana rollout.
 
 **Notes:** Loki is exposed only as an in-cluster `ClusterIP` (no ingress). Log shipping (Promtail/Alloy/OTel logs) is not configured in this task; Loki is installed and ready to receive pushed logs at `http://loki.observability.svc.cluster.local:3100/loki/api/v1/push`.
+
+---
+
+### 232. Centralisez les logs du frontend et de l'API
+
+**Objective:** ship frontend and API pod logs to Loki so they can be queried centrally in Grafana (LogQL) instead of per-pod `kubectl logs`.
+
+**Log shipper (Promtail DaemonSet, `observability`):**
+
+```bash
+helm upgrade --install promtail grafana/promtail --version 6.17.1 \
+  -n observability -f k8s/promtail-values.yaml --wait --timeout 5m
+# NAME: promtail, STATUS: deployed, REVISION: 1, app 3.5.1 (chart deprecated upstream but functional)
+```
+
+`k8s/promtail-values.yaml`:
+
+- Pushes to `http://loki.observability.svc.cluster.local:3100/loki/api/v1/push`.
+- `kubernetes_sd_configs` (`role: pod`) + `cri` pipeline stage.
+- Relabel keeps only the requested scope: namespaces `devsecops-portfolio|portfolio-staging|portfolio-dev` and pod label `app=frontend|api`.
+- Labels promoted to Loki: `namespace`, `pod`, `container`, `app` (+ other pod labels). Runs as a DaemonSet with toleration `Exists`.
+
+**Node prerequisite (inotify):** Promtail initially crashed (`failed to make file target manager: too many open files`) because the node had low inotify limits (`fs.inotify.max_user_instances=128`, `fs.inotify.max_user_watches=68181`). Fixed **on the k3s node** (`ubuntu`, where the Promtail DaemonSet runs) and persisted:
+
+```bash
+# Run on the k3s NODE (ubuntu), not on your workstation/laptop
+sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+# persisted in /etc/sysctl.conf
+```
+
+> Running this on your laptop only changes the laptop's kernel (and is not persisted there unless you add it to `/etc/sysctl.conf`); it does **not** affect the k3s node and will **not** fix Promtail. Promtail/Loki `kubectl`/`curl` verification commands should be run from a machine with cluster access (or with `kubectl -n observability port-forward svc/loki 3100:3100`).
+
+After that the DaemonSet pod recovered (`promtail-gmv96 1/1 Running`) and started tailing frontend/API pod logs.
+
+**Verification (Loki labels + LogQL queries):**
+
+```bash
+kubectl --request-timeout=30s get pods -n observability -l app.kubernetes.io/name=promtail -o wide
+# NAME             READY   STATUS    RESTARTS        AGE    IP           NODE     NOMINATED NODE   READINESS GATES
+# promtail-gmv96   1/1     Running   3 (8m27s ago)   9m1s   10.42.0.43   ubuntu   <none>           <none>
+
+# Loki is ClusterIP-only: port-forward first (run from a machine with kubectl access).
+# Terminal 1:
+kubectl -n observability port-forward svc/loki 3100:3100
+
+# Terminal 2 (while the port-forward is running):
+# Loki labels
+curl -sG http://127.0.0.1:3100/loki/api/v1/label/app/values
+# {"status":"success","data":["api","frontend"]}
+
+curl -sG http://127.0.0.1:3100/loki/api/v1/label/namespace/values
+# {"status":"success","data":["devsecops-portfolio","portfolio-dev","portfolio-staging"]}
+
+# Centralized API logs (JSON access logs, correlationId present)
+curl -sG http://127.0.0.1:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={app="api",namespace="devsecops-portfolio"}' --data-urlencode 'limit=2'
+# {"level":"info","msg":"request completed","correlationId":"...","method":"GET","route":"/api/health","status":200,...}
+
+# Centralized frontend logs (new pod startup log after a controlled frontend pod restart)
+curl -sG http://127.0.0.1:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={app="frontend",namespace="devsecops-portfolio"}' --data-urlencode 'limit=3'
+# "▲ Next.js 16.1.6" / "- Local: http://localhost:3000" / "✓ Ready in ..."
+```
+
+> Note: `curl http://127.0.0.1:3100/...` on the node/host without the port-forward returns nothing (no local listener). From inside the cluster you can also target `http://loki.observability.svc.cluster.local:3100`.
+
+Grafana can query the same logs via the `Loki` datasource (`uid: loki`) with LogQL, e.g. `{app="api", namespace="devsecops-portfolio"}` or `{app="frontend"}`. No screenshot was requested and no image was built or pushed locally for this task.
