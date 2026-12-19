@@ -2,7 +2,12 @@ replicas: 1
 testFramework:
   enabled: false
 persistence:
-  enabled: false
+  enabled: true
+  type: pvc
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  size: 2Gi
 initChownData:
   enabled: false
 
@@ -26,6 +31,13 @@ datasources:
         access: proxy
         url: http://prometheus-server.monitoring.svc.cluster.local:80
         isDefault: true
+        editable: false
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        access: proxy
+        url: http://tempo.observability.svc.cluster.local:3200
+        isDefault: false
         editable: false
 
 ingress:

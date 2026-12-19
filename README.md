@@ -2051,7 +2051,7 @@ helm repo update grafana
 **Values:** `k8s/grafana-values.yaml`:
 
 - `datasources.datasources.yaml` provisions a `Prometheus` datasource (`type: prometheus`, `access: proxy`) pointing at `http://prometheus-server.monitoring.svc.cluster.local:80`, marked `isDefault`, `editable: false`;
-- `persistence.enabled: false` and `initChownData.enabled: false` — no root init container and nothing to preserve across restarts;
+- `persistence.enabled: true` (`local-path`, `2Gi`, `ReadWriteOnce`) — Grafana dashboards/datasource state survive pod restarts and Helm upgrades (previously `false`, which caused UI-imported dashboards to be lost on restart; the API dashboard was re-imported from `k8s/grafana-api-dashboard.json` after enabling persistence). `initChownData.enabled: false` — no root init container;
 - `testFramework.enabled: false`, resources `100m`/`128Mi` → `300m`/`256Mi`;
 - HTTPS ingress on `grafana.portfolio.local` (Traefik, TLS).
 
@@ -2437,12 +2437,14 @@ cd api && npx jest tests/correlation.test.js --runInBand
 cd .. && npx jest __tests__/correlation.test.js --runInBand
 # 3 passed, 3 total
 
-# After the new image is deployed:
-curl -i -H 'X-Correlation-ID: frontend-228' https://portfolio.local/api/health
+# After the new image is deployed (-k for the local self-signed ingress cert):
+curl -k -i -H 'X-Correlation-ID: frontend-228' https://portfolio.local/api/health
+# HTTP/2 200
 # x-correlation-id: frontend-228
 
-kubectl -n devsecops-portfolio logs deploy/api | grep frontend-228
-# {"level":"info","msg":"request completed","correlationId":"frontend-228",...}
+# Check both API pods (kubectl logs deploy/api only picks one pod):
+kubectl -n devsecops-portfolio logs -l app=api --prefix | grep frontend-228
+# [pod/api-...] {"level":"info","msg":"request completed","correlationId":"frontend-228",...}
 ```
 
 **Cache Components build fix:** the first CI image build failed during `next build`:
@@ -2463,3 +2465,149 @@ npm run build
 
 No image was built or pushed locally as part of this task; CI builds the image from these sources.
 
+---
+
+### 229. Installez Grafana Tempo pour collecter les traces distribuées
+
+**Objective:** add Grafana Tempo as a tracing backend so spans emitted by the Next.js frontend and the Express API are collected, retained and searchable from Grafana. Jaeger stays in place; the OTel Collector now fans traces out to both backends.
+
+**Helm install (`observability` namespace):**
+
+```bash
+helm upgrade --install tempo grafana/tempo --version 1.24.4 \
+  -n observability -f k8s/tempo-values.yaml --wait --timeout 5m
+# NAME: tempo, STATUS: deployed, REVISION: 1
+```
+
+`k8s/tempo-values.yaml` uses single-binary mode with:
+
+- OTLP gRPC `:4317` / HTTP `:4318` (chart defaults).
+- Local block storage on the existing `local-path` StorageClass, 5 GiB PVC, `retention: 24h`.
+- `memBallastSizeMbs: 128` — the chart default of 1024 MB would exhaust the container limit on this single node.
+- Requests `100m` / `256Mi`, limits `500m` / `768Mi`.
+
+The chart prints a deprecation warning for this single-binary chart; the release is healthy. A distributed chart can be adopted if trace volume grows.
+
+**Collector fan-out (`k8s/otel-stack.yaml`):**
+
+```yaml
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls: { insecure: true }
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls: { insecure: true }
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      exporters: [otlp/jaeger, otlp/tempo, debug]
+```
+
+Applied with `kubectl apply -f k8s/otel-stack.yaml` followed by `kubectl rollout restart deploy/otel-collector -n observability`.
+
+**Grafana datasource (`k8s/grafana-values.yaml`):**
+
+```yaml
+- name: Tempo
+  type: tempo
+  uid: tempo
+  access: proxy
+  url: http://tempo.observability.svc.cluster.local:3200
+  isDefault: false
+```
+
+`helm upgrade grafana grafana/grafana --version 10.5.15 -n monitoring -f k8s/grafana-values.yaml --wait` completed at revision 2. Prometheus remains the default datasource with its original UID `PBFA97CFB590B2093`, so existing dashboards were not broken.
+
+**Verification:**
+
+```bash
+kubectl -n observability get pods -l app.kubernetes.io/name=tempo
+# NAME      READY   STATUS    RESTARTS   AGE
+# tempo-0   1/1     Running   0          4m28s
+
+kubectl -n observability get pvc storage-tempo-0
+# NAME              STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+# storage-tempo-0   Bound    pvc-cc74ae8e-2250-4e72-bbb2-c1d44a626d96   5Gi        RWO            local-path     <unset>                 5m22s
+
+# Generate fresh traffic (use -k for the self-signed ingress cert):
+for i in $(seq 1 12); do
+  curl -sk --connect-timeout 3 --max-time 8 \
+    "https://portfolio.local/api/$([ $((i%3)) -eq 0 ] && echo skills || echo health)" \
+    -o /dev/null
+done
+
+# Search through the Grafana Tempo datasource (uid=tempo):
+curl -sk -u admin:admin123 \
+  'https://grafana.portfolio.local/api/datasources/proxy/uid/tempo/api/search?service.name=devsecops-portfolio-api&limit=3' \
+  | jq '.traces | length'
+# 3   (rootTraceName: "GET /api/health")
+
+curl -sk -u admin:admin123 \
+  'https://grafana.portfolio.local/api/datasources/proxy/uid/tempo/api/search?service.name=devsecops-portfolio-frontend&limit=3' \
+  | jq '.traces | length'
+# 3   (rootTraceName: "NextServer.getRequestHandler")
+```
+
+Tempo also returns the full trace by ID (`GET /api/traces/<traceID>`) with `service.name=devsecops-portfolio-api`, and the OTel Collector logs show no export errors. No screenshot was requested and no image was built or pushed locally for this task.
+
+---
+
+### 230. Visualiser dans Grafana une requête complète : Next.js -> Express -> PostgreSQL / Floci
+
+**Objective:** capture one end-to-end distributed trace in Grafana Tempo that shows the frontend (`devsecops-portfolio-frontend`) calling the API (`devsecops-portfolio-api`) and the API performing its PostgreSQL persistence work and Floci SQS publish.
+
+**Trace used (Tempo TraceID):** `5a6e76a30ebf6d2237b310c6cf879ded` (TraceQL query by trace ID in Grafana Explore, datasource `Tempo` / `uid: tempo`).
+
+**Get a new Trace ID (for testing):**
+
+```bash
+# Generate traffic, then list recent API traces (Tempo datasource proxy, uid=tempo)
+curl -sk https://portfolio.local/api/health -o /dev/null
+curl -sk -u admin:admin123 \
+  'https://grafana.portfolio.local/api/datasources/proxy/uid/tempo/api/search?service.name=devsecops-portfolio-api&limit=5' \
+  | python3 -m json.tool
+# -> copy traces[].traceID (and check rootTraceName/startTimeUnixNano)
+
+# Full chain (Next.js -> Express -> PostgreSQL/Floci) uses POST /api/contact:
+curl -sk -X POST https://portfolio.local/api/contact \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Trace Test","email":"trace@test.local","message":"tempo test"}'
+# then search for rootTraceName "POST /api/contact"
+
+# In Grafana: Explore -> Tempo -> Query type TraceID (paste ID) or Search/TraceQL:
+# { resource.service.name = "devsecops-portfolio-api" && span:name = "POST /api/contact" }
+```
+
+Use `service.name=...` in Tempo search (not `service=`).
+
+**How the trace was produced:**
+
+1. Fixed the production egress gap that prevented OTLP export: the production `default-deny-all` NetworkPolicy had no egress rule to the `observability` namespace, so API/frontend spans never reached the collector (confirmed with a failing `fetch` to `http://otel-collector.observability.svc.cluster.local:4318/v1/traces` from production pods, then HTTP `200` after the fix). Added `allow-api-to-otel-collector` and `allow-frontend-to-otel-collector` in `k8s/network-policy.yaml` (egress to `observability` on `4318/TCP`) and applied the manifest.
+2. Opened a frontend page to obtain a real `NextServer.getRequestHandler` root span/trace context.
+3. Sent a contact request through the ingress with that trace context so the API work joined the same trace:
+
+```bash
+curl -sk -X POST https://portfolio.local/api/contact \
+  -H 'Content-Type: application/json' \
+  -H 'X-Correlation-ID: trace230-prod' \
+  -H 'traceparent: 00-5a6e76a30ebf6d2237b310c6cf879ded-ce36d128c5f07038-01' \
+  -d '{"name":"Tempo Trace 230","email":"trace230@example.com","message":"Full chain Next.js to Express to PostgreSQL and Floci"}'
+# HTTP 201, {"success":true,...,"floci":{"enabled":true,...,"sqs":{"sent":true,...}}}
+```
+
+**What the trace shows in Grafana:**
+
+- `devsecops-portfolio-frontend` — root `NextServer.getRequestHandler` and page render spans, including `fetch GET http://api.portfolio-staging.svc.cluster.local:4000/api/projects|skills`.
+- `devsecops-portfolio-api` — `POST /api/contact` (server span, `http.route=/api/contact`, `http.response.status_code=201`) with Express middleware/router/handler spans.
+- PostgreSQL persistence — the contact is created through Prisma in `contactController.js` (`prisma.contactMessage.create()`), recorded by the API contact flow (the request returned the created contact with `id: "4"`). Prisma span emission was not visible as a separate `db.*` span in this trace; the DB work is evidenced by the successful `POST /api/contact` 201 and the persisted contact record.
+- Floci SQS — `contact-notifications send` (`rpc.system=aws-api`, `rpc.method=SendMessage`, `messaging.system=aws_sqs`, `messaging.destination.name=contact-notifications`, `http.response.status_code=200`) plus HTTP `POST` to `floci.floci.svc.cluster.local:4566` and `tcp.connect`.
+
+**Screenshot:** `images/99-grafana-trace-nextjs-express-floci.jpeg`
+
+![Grafana Tempo trace — Next.js to Express to PostgreSQL/Floci contact flow](images/99-grafana-trace-nextjs-express-floci.jpeg)
+
+No image was built or pushed locally for this task.

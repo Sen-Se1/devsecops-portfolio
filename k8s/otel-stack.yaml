@@ -2,7 +2,8 @@
 # OpenTelemetry stack — namespace: observability
 #
 # 1. Jaeger all-in-one  (tracing backend + UI on :16686)
-# 2. OTel Collector     (receives OTLP, forwards to Jaeger)
+# 2. Grafana Tempo      (Helm release in observability; OTLP on :4317)
+# 3. OTel Collector     (receives OTLP, fans out to Jaeger and Tempo)
 # ─────────────────────────────────────────────────────────────
 
 # ── Jaeger all-in-one ─────────────────────────────────────────
@@ -109,6 +110,10 @@ data:
         endpoint: jaeger:4317
         tls:
           insecure: true
+      otlp/tempo:
+        endpoint: tempo:4317
+        tls:
+          insecure: true
       debug:
         verbosity: basic
 
@@ -117,7 +122,7 @@ data:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [otlp/jaeger, debug]
+          exporters: [otlp/jaeger, otlp/tempo, debug]
 ---
 apiVersion: apps/v1
 kind: Deployment
