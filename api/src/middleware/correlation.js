@@ -37,11 +37,29 @@ function correlationIdMiddleware(req, res, next) {
       ? `${req.baseUrl}${String(req.route.path)}`
       : "unmatched";
 
+    // Attach the active OTel trace/span when available so Grafana can pivot
+    // log -> trace (Loki derived field / Tempo correlation).
+    let traceId;
+    let spanId;
+    try {
+      const { trace, isSpanContextValid } = require("@opentelemetry/api");
+      const span = trace.getActiveSpan();
+      const ctx = span && span.spanContext();
+      if (ctx && isSpanContextValid(ctx)) {
+        traceId = ctx.traceId;
+        spanId = ctx.spanId;
+      }
+    } catch (_) {
+      // tracing disabled/unavailable: keep logging without trace fields
+    }
+
     console.log(
       JSON.stringify({
         level: "info",
         msg: "request completed",
         correlationId,
+        traceId,
+        spanId,
         method: req.method,
         route,
         status: res.statusCode,

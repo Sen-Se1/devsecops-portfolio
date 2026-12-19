@@ -39,6 +39,20 @@ datasources:
         url: http://tempo.observability.svc.cluster.local:3200
         isDefault: false
         editable: false
+        jsonData:
+          httpMethod: GET
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: '-5m'
+            spanEndTimeShift: '5m'
+            filterByTraceID: false
+            filterBySpanID: false
+            customQuery: true
+            query: '{namespace="devsecops-portfolio", app="api"}'
+          serviceMap:
+            datasourceUid: PBFA97CFB590B2093
+          nodeGraph:
+            enabled: true
       - name: Loki
         type: loki
         uid: loki
@@ -46,6 +60,17 @@ datasources:
         url: http://loki.observability.svc.cluster.local:3100
         isDefault: false
         editable: false
+        jsonData:
+          derivedFields:
+            - name: traceId
+              matcherRegex: '"traceId":"([a-f0-9]+)"'
+              url: '$${__value.raw}'
+              datasourceUid: tempo
+              matcherType: regex
+            - name: correlationId
+              matcherRegex: '"correlationId":"([^"]+)"'
+              url: ''
+              matcherType: regex
 
 ingress:
   enabled: true

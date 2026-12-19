@@ -18,7 +18,7 @@ tempo:
       memory: 256Mi
     limits:
       cpu: 500m
-      memory: 768Mi
+      memory: 1Gi
 
   # Default receivers already expose OTLP gRPC :4317 and HTTP :4318.
   storage:
