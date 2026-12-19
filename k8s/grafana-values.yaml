@@ -39,6 +39,13 @@ datasources:
         url: http://tempo.observability.svc.cluster.local:3200
         isDefault: false
         editable: false
+      - name: Loki
+        type: loki
+        uid: loki
+        access: proxy
+        url: http://loki.observability.svc.cluster.local:3100
+        isDefault: false
+        editable: false
 
 ingress:
   enabled: true

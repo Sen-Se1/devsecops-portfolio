@@ -2611,3 +2611,48 @@ curl -sk -X POST https://portfolio.local/api/contact \
 ![Grafana Tempo trace — Next.js to Express to PostgreSQL/Floci contact flow](images/99-grafana-trace-nextjs-express-floci.jpeg)
 
 No image was built or pushed locally for this task.
+
+---
+
+### 231. Installez Loki
+
+**Objective:** centralize logs by installing Grafana Loki as the log aggregation backend in the `observability` namespace (alongside Jaeger, the OTel Collector and Tempo).
+
+**Helm install:**
+
+```bash
+helm upgrade --install loki grafana/loki --version 6.55.0 \
+  -n observability -f k8s/loki-values.yaml --wait --timeout 5m
+# NAME: loki, STATUS: deployed, REVISION: 1, APP VERSION: 3.6.7
+```
+
+`k8s/loki-values.yaml` (single-binary, sized for the single-node homelab):
+
+- `deploymentMode: SingleBinary`, `singleBinary.replicas: 1` (`loki-0` runs `loki` + `loki-sc-rules` = `2/2 Running`).
+- `loki.auth_enabled: false` (internal cluster use), filesystem storage, TSDB schema (`v13`, 24h index period).
+- Retention/compactor: `limits_config.retention_period: 168h` (7 days), `compactor.retention_enabled: true` with `delete_request_store: filesystem`.
+- Persistence: `5Gi` PVC on `local-path` (`storage-loki-0` Bound).
+- Resources: requests `100m/256Mi`, limits `500m/768Mi`.
+- Disabled for this small install: `minio`, `chunksCache`, `resultsCache`, gateway, canary, test pods, monitoring rules/ServiceMonitor/self-monitoring; scalable targets (`read`/`write`/`backend`) set to `0`.
+
+**Verification:**
+
+```bash
+kubectl --request-timeout=30s get pods -n observability -l app.kubernetes.io/name=loki -o wide
+# NAME     READY   STATUS    RESTARTS   AGE   IP           NODE     NOMINATED NODE   READINESS GATES
+# loki-0   2/2     Running   0          13h   10.42.0.31   ubuntu   <none>           <none>
+
+kubectl --request-timeout=20s get svc,pvc -n observability | grep loki
+# service/loki              ClusterIP   10.43.46.193    <none>        3100/TCP,9095/TCP                                                                                         13h
+# service/loki-headless     ClusterIP   None            <none>        3100/TCP                                                                                                  13h
+# service/loki-memberlist   ClusterIP   None            <none>        7946/TCP                                                                                                  13h
+# persistentvolumeclaim/storage-loki-0    Bound    pvc-6f8647a0-9018-4a08-bb3b-1f540d2d8185   5Gi        RWO            local-path     <unset>                 13h
+
+kubectl --request-timeout=20s -n observability port-forward svc/loki 13100:3100 >/tmp/opencode-loki-pf.log 2>&1 & PF=$!
+sleep 4; curl -s http://127.0.0.1:13100/ready; kill $PF
+# ready
+```
+
+**Grafana datasource:** added `Loki` (`uid: loki`, `http://loki.observability.svc.cluster.local:3100`) to `k8s/grafana-values.yaml` and applied (`helm upgrade grafana ... --reuse-values` not used; full values file reapplied). Grafana health check reports `Data source successfully connected.` (`/api/datasources/uid/loki/health` → `OK`). The existing API dashboard was re-confirmed present after the Grafana rollout.
+
+**Notes:** Loki is exposed only as an in-cluster `ClusterIP` (no ingress). Log shipping (Promtail/Alloy/OTel logs) is not configured in this task; Loki is installed and ready to receive pushed logs at `http://loki.observability.svc.cluster.local:3100/loki/api/v1/push`.
