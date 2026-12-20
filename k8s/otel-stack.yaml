@@ -1,12 +1,3 @@
-# ─────────────────────────────────────────────────────────────
-# OpenTelemetry stack — namespace: observability
-#
-# 1. Jaeger all-in-one  (tracing backend + UI on :16686)
-# 2. Grafana Tempo      (Helm release in observability; OTLP on :4317)
-# 3. OTel Collector     (receives OTLP, fans out to Jaeger and Tempo)
-# ─────────────────────────────────────────────────────────────
-
-# ── Jaeger all-in-one ─────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:

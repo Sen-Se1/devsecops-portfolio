@@ -1,5 +1,3 @@
-# Grafana Tempo — single-binary distributed tracing backend.
-# Installed in the observability namespace next to Jaeger and the OTel Collector.
 replicas: 1
 
 tempo:
