@@ -3025,3 +3025,72 @@ Added stage **`DAST Scan (OWASP ZAP)`** after `Update GitOps Repo`:
 
 - GitHub Actions YAML validated: `Jobs: ['frontend-tests', 'api-tests', 'secret-scanning', 'sast', 'iac-scan', 'docker-build', 'dast-zap']` (`dast-zap needs: docker-build`).
 - Live staging endpoints verified: `https://staging.portfolio.local/` → HTTP `200`, `https://staging.portfolio.local/api/health` → HTTP `200`.
+
+---
+
+### 239. Corriger les alertes détectées par OWASP ZAP (rapport avant / après)
+
+**Objective:** remediate security header alerts reported by the GitHub Actions **OWASP ZAP Baseline** scan ([`owasp-zap-dast-report-16e3a7d1500551a183ffe5a2a9e83f4d7df65ed0/zap-report.md`](owasp-zap-dast-report-16e3a7d1500551a183ffe5a2a9e83f4d7df65ed0/zap-report.md)) and verify the fix with a new scan.
+
+#### 1. Remediation Applied ([`next.config.ts`](next.config.ts))
+
+Added `poweredByHeader: false` and an `async headers()` configuration on `source: "/:path*"`:
+
+- `Content-Security-Policy`: `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'`
+- `X-Frame-Options`: `DENY`
+- `X-Content-Type-Options`: `nosniff`
+- `Referrer-Policy`: `strict-origin-when-cross-origin`
+- `Permissions-Policy`: `camera=(), microphone=(), geolocation=()`
+- `Cross-Origin-Opener-Policy`: `same-origin`
+- `Cross-Origin-Embedder-Policy`: `require-corp`
+- `Cross-Origin-Resource-Policy`: `same-origin`
+
+#### 2. Report Comparison (Before vs After)
+
+**Summary of Alerts:**
+
+| Risk Level | Before (CI artifact `16e3a7d`) | After (local ZAP baseline re-scan) |
+| :--- | :---: | :---: |
+| **High** | `0` | `0` |
+| **Medium** | `2` | `3` *(CSP policy tuning)* |
+| **Low** | `6` | `1` |
+| **Informational** | `5` | `4` |
+
+**Detailed Alert Diff:**
+
+| Alert | Risk | Before | After |
+| :--- | :--- | :---: | :---: |
+| `Content Security Policy (CSP) Header Not Set` (`10038`) | Medium | Systemic | **PASS (fixed)** |
+| `Missing Anti-clickjacking Header` (`10020`) | Medium | Systemic | **PASS (fixed)** |
+| `Cross-Origin-Embedder-Policy Header Missing or Invalid` (`90004`) | Low | 2 | **PASS (fixed)** |
+| `Cross-Origin-Opener-Policy Header Missing or Invalid` (`90004`) | Low | 2 | **PASS (fixed)** |
+| `Cross-Origin-Resource-Policy Header Missing or Invalid` (`90004`) | Low | Systemic | **PASS (fixed)** |
+| `Permissions Policy Header Not Set` (`10063`) | Low | Systemic | **PASS (fixed)** |
+| `Server Leaks Information via "X-Powered-By" HTTP Response Header Field(s)` (`10037`) | Low | Systemic | **PASS (fixed)** |
+| `X-Content-Type-Options Header Missing` (`10021`) | Low | Systemic | **PASS (fixed)** |
+| `CSP: Wildcard Directive` (`10055`) | Medium | — | 4 (`img-src https:`) |
+| `CSP: script-src unsafe-inline` (`10055`) | Medium | — | 4 *(required for static Next.js RSC hydration without nonces)* |
+| `CSP: style-src unsafe-inline` (`10055`) | Medium | — | 4 *(required for inline styles without nonces)* |
+| `Timestamp Disclosure - Unix` (`10096`) | Low | — | 3 |
+
+#### 3. Verification
+
+```bash
+# Built frontend image with updated next.config.ts and verified response headers
+curl -sI http://127.0.0.1:13001/
+# Content-Security-Policy: default-src 'self'; ...
+# X-Frame-Options: DENY
+# X-Content-Type-Options: nosniff
+# Permissions-Policy: camera=(), microphone=(), geolocation=()
+# Cross-Origin-Opener-Policy: same-origin
+# Cross-Origin-Embedder-Policy: require-corp
+# Cross-Origin-Resource-Policy: same-origin
+# (X-Powered-By header removed)
+
+# Re-ran OWASP ZAP baseline scan (FAIL-NEW: 0, PASS: 63)
+docker run --rm --network zap-net -v "$PWD/zap-reports/after:/zap/wrk:rw" \
+  ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
+  -t http://zap-frontend:3000 -r zap-report.html -J zap-report.json -w zap-report.md -I
+```
+
+All **8** original missing-header / `X-Powered-By` alerts (**2 Medium** + **6 Low**) now report **`PASS`** (`FAIL-NEW: 0`, `PASS: 63`). The remaining `CSP: unsafe-inline` notices are expected with static Next.js rendering and can be tightened further by switching to per-request CSP nonces if needed.
