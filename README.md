@@ -2724,7 +2724,7 @@ curl -sG http://127.0.0.1:3100/loki/api/v1/query_range \
 
 Grafana can query the same logs via the `Loki` datasource (`uid: loki`) with LogQL, e.g. `{app="api", namespace="devsecops-portfolio"}` or `{app="frontend"}`. No screenshot was requested and no image was built or pushed locally for this task.
 
-## 233) Correlate Metrics, Logs, and Traces for the Same Incident (Grafana + Prometheus + Loki + Tempo)
+### 233. Correlate Metrics, Logs, and Traces for the Same Incident (Grafana + Prometheus + Loki + Tempo)
 
 **Goal:** demonstrate end-to-end observability for the same incident by joining a **metric** (Prometheus), a **log** (Loki), and a **trace** (Tempo) with the request correlation ID.
 
