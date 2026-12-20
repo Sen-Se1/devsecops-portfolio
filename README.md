@@ -2723,3 +2723,77 @@ curl -sG http://127.0.0.1:3100/loki/api/v1/query_range \
 > Note: `curl http://127.0.0.1:3100/...` on the node/host without the port-forward returns nothing (no local listener). From inside the cluster you can also target `http://loki.observability.svc.cluster.local:3100`.
 
 Grafana can query the same logs via the `Loki` datasource (`uid: loki`) with LogQL, e.g. `{app="api", namespace="devsecops-portfolio"}` or `{app="frontend"}`. No screenshot was requested and no image was built or pushed locally for this task.
+
+## 233) Correlate Metrics, Logs, and Traces for the Same Incident (Grafana + Prometheus + Loki + Tempo)
+
+**Goal:** demonstrate end-to-end observability for the same incident by joining a **metric** (Prometheus), a **log** (Loki), and a **trace** (Tempo) with the request correlation ID.
+
+**What changed (code/config):**
+
+- `api/src/middleware/correlation.js` - enriched API request logs with the active OpenTelemetry `traceId`/`spanId` (`trace.getSpan(context.active())`) alongside the existing `correlationId`, so a Loki log line can pivot to the exact Tempo trace.
+- `k8s/grafana-values.yaml` - wired Grafana correlation:
+  - Tempo datasource (`uid: tempo`) `tracesToLogsV2` -> Loki (`uid: loki`) with `correlationId`/`traceId` tags and a `trace_id` filter.
+  - Loki datasource (`uid: loki`) `derivedFields` extract `traceId` and `correlationId` from JSON logs and link `traceId` to Tempo.
+- Grafana dashboard `incident-correlation-233` (`/d/incident-correlation-233/incident-correlation-233-metrics-logs-traces`) shows the 3 signals on one screen (metric panel, Loki log panel filtered by correlation ID, Tempo trace panel).
+
+The API/frontend image containing the log enrichment was rolled to the running namespaces (tag `d0c7374c3cf025be212d952291157923767a53f6`, the commit that added the traceId log field):
+
+```bash
+kubectl --request-timeout=30s -n devsecops-portfolio set image deployment/api \
+  api=sen5e1/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6
+kubectl --request-timeout=120s -n devsecops-portfolio rollout status deployment/api --timeout=120s
+# deployment "api" successfully rolled out
+```
+
+**Controlled incident (same request / same correlation ID):**
+
+```bash
+CID="incident-233-1797761272"
+curl -sk -o /tmp/c233-new.json -w 'HTTP %{http_code}\n' \
+  -X POST https://portfolio.local/api/contact \
+  -H 'Content-Type: application/json' \
+  -H "X-Correlation-ID: $CID" \
+  -d '{"name":"Incident 233","email":"incident233@example.com","message":"correlation test after d0c7374 image"}'
+# HTTP 201
+# contact id: 11, floci.sqs.sent: True
+```
+
+**1) Metric (Prometheus) - same incident signal**
+
+```promql
+sum by (route, status) (increase(http_requests_total{job="devsecops-portfolio-api",route="/api/contact",status="201"}[2h]))
+# result: {route="/api/contact", status="201"} => 1.0169 (one 201 observed in the window)
+```
+
+**2) Log (Loki) - same incident by correlation ID (contains traceId)**
+
+```logql
+{app="api", namespace="devsecops-portfolio"} |= "incident-233-1797761272"
+```
+
+Observed Loki log (same `correlationId`, includes `traceId`/`spanId` for Tempo pivot):
+
+```json
+{"level":"info","msg":"request completed","correlationId":"incident-233-1797761272","traceId":"c39873338dabb153728396d940fd1d2a","spanId":"8af3d6f4f9cf46a6","method":"POST","route":"/api/contact","status":201,"durationMs":214.52}
+```
+
+**3) Trace (Tempo) - same trace (API + downstream Floci SQS spans)**
+
+Tempo trace `c39873338dabb153728396d940fd1d2a` (`devsecops-portfolio-api`, `POST /api/contact`) was found in the same incident window and contains 33 spans (API middleware/route handling plus the contact/SQS work for that request):
+
+```bash
+# Tempo trace lookup (port-forward svc/tempo 3200:3200)
+# GET /api/traces/c39873338dabb153728396d940fd1d2a
+# service.name=devsecops-portfolio-api, span count=33 (POST /api/contact request trace)
+```
+
+**Grafana capture (metric -> log -> trace, same incident):**
+
+- Grafana dashboard: `Incident Correlation (233) - Metrics / Logs / Traces` (`incident-correlation-233`), time window `Last 2 hours`.
+- Panel 1 (Prometheus): `POST /api/contact` `status=201` increase.
+- Panel 2 (Loki): log line filtered by `correlationId=incident-233-1797761272` showing the same request with `traceId=c39873338dabb153728396d940fd1d2a`.
+- Panel 3 (Tempo): trace query for the same `POST /api/contact` incident trace in Tempo.
+
+![Grafana metric-log-trace correlation (task 233)](images/100-grafana-metric-log-trace-correlation.jpeg)
+
+> Grafana access note (local): `kubectl --request-timeout=20s -n monitoring port-forward --address 127.0.0.1 svc/grafana 13020:80` then open `http://127.0.0.1:13020` (credentials from `monitoring/grafana-admin`, or local Grafana admin as configured). Loki/Tempo are ClusterIP services and are queried through Grafana datasources (`loki` / `tempo`) or `kubectl port-forward` (`svc/loki 3100:3100`, `svc/tempo 3200:3200`).
