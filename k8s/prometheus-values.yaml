@@ -81,3 +81,53 @@ prometheus-node-exporter:
     limits:
       cpu: 200m
       memory: 128Mi
+
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: devsecops-portfolio-api-slo
+        interval: 15s
+        rules:
+          - alert: ApiAvailabilitySLOBreached
+            expr: |
+              (
+                (
+                  sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api", status!~"5.."}[5m]))
+                  or on(namespace) (0 * sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])))
+                )
+                /
+                clamp_min(sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])), 1e-9)
+                * 100
+              ) < 99
+              and
+              sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0
+            for: 2m
+            labels:
+              severity: critical
+              slo: availability
+              service: devsecops-portfolio-api
+            annotations:
+              summary: "API availability SLO breached (< 99%) in {{ $labels.namespace }}"
+              description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}%, below the 99% SLO target in namespace {{ $labels.namespace }}."
+
+          - alert: ApiAvailabilitySLOBurnWarning
+            expr: |
+              (
+                (
+                  sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api", status!~"5.."}[5m]))
+                  or on(namespace) (0 * sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])))
+                )
+                /
+                clamp_min(sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])), 1e-9)
+                * 100
+              ) < 99.5
+              and
+              sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0
+            for: 1m
+            labels:
+              severity: warning
+              slo: availability
+              service: devsecops-portfolio-api
+            annotations:
+              summary: "API availability error budget burning fast (< 99.5%) in {{ $labels.namespace }}"
+              description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}% in namespace {{ $labels.namespace }} (warning threshold: 99.5%, SLO: 99%)."

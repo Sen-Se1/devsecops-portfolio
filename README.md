@@ -2797,3 +2797,169 @@ Tempo trace `c39873338dabb153728396d940fd1d2a` (`devsecops-portfolio-api`, `POST
 ![Grafana metric-log-trace correlation (task 233)](images/100-grafana-metric-log-trace-correlation.png)
 
 > Grafana access note (local): `kubectl --request-timeout=20s -n monitoring port-forward --address 127.0.0.1 svc/grafana 13020:80` then open `http://127.0.0.1:13020` (credentials from `monitoring/grafana-admin`, or local Grafana admin as configured). Loki/Tempo are ClusterIP services and are queried through Grafana datasources (`loki` / `tempo`) or `kubectl port-forward` (`svc/loki 3100:3100`, `svc/tempo 3200:3200`).
+
+---
+
+## 45. SLI, SLO et alerting
+
+### 234. Définir un SLI de disponibilité de l'API
+
+**Objective:** define a clear, measurable **Service Level Indicator (SLI)** for the availability of the `devsecops-portfolio` API using the Prometheus metrics already collected by `job="devsecops-portfolio-api"`.
+
+#### 1. SLI Definition
+
+- **Service:** `devsecops-portfolio` Express API (`GET /api/metrics` scraped on port `4000`).
+- **Metric source:** `http_requests_total{job="devsecops-portfolio-api", namespace="devsecops-portfolio"}` (excludes `/api/metrics` scrapes themselves, per `api/src/middleware/metrics.js`).
+- **Good events:** HTTP requests that do **not** return a server error (`status !~ "5.."`). Client errors (`4xx`) are intentionally excluded from availability failures because they reflect invalid caller requests rather than API unavailability.
+- **Total events:** all HTTP requests received by the API.
+- **Measurement window:** rolling `5m` window for real-time monitoring/alerting (and `30d` when evaluating a monthly SLO/error budget).
+
+$$\text{SLI}_{\text{availability}} = \frac{\text{good requests (non-5xx)}}{\text{total requests}} \times 100\%$$
+
+#### 2. PromQL Implementation
+
+```promql
+# Availability SLI (%) over a 5-minute window
+(
+  sum(rate(http_requests_total{job="devsecops-portfolio-api", namespace="devsecops-portfolio", status!~"5.."}[5m]))
+  or vector(0)
+)
+/
+clamp_min(
+  sum(rate(http_requests_total{job="devsecops-portfolio-api", namespace="devsecops-portfolio"}[5m])),
+  1e-9
+)
+* 100
+```
+
+#### 3. Verification (live Prometheus)
+
+```bash
+kubectl --request-timeout=15s exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
+  wget -qO- 'http://127.0.0.1:9090/api/v1/query?query=(sum(rate(http_requests_total{job="devsecops-portfolio-api",namespace="devsecops-portfolio",status!~"5.."}[5m]))%20or%20vector(0))%20/%20clamp_min(sum(rate(http_requests_total{job="devsecops-portfolio-api",namespace="devsecops-portfolio"}[5m])),%201e-9)%20*%20100'
+# {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1797780838.932,"100"]}]}}
+```
+
+**Observed value:** `100%` availability over the last 5 minutes in `devsecops-portfolio`.
+
+---
+
+### 235. Définir un SLO et expliquer la différence entre SLI, SLO et SLA
+
+#### 1. SLO Definition (`devsecops-portfolio` API)
+
+- **SLO (Service Level Objective):** API availability **≥ 99.0%** over a rolling **30-day** window.
+- **Measured by (SLI):** non-`5xx` ratio computed from `http_requests_total{job="devsecops-portfolio-api", namespace="devsecops-portfolio"}` (defined in task 234).
+- **Error budget:** `100% - 99.0% = 1.0%` of requests may fail with `5xx` during the 30-day window (equivalent to up to **7h 12m** / `432 min` of cumulative downtime over 30 days).
+- **Evaluation query:**
+
+```promql
+# 30-day availability SLO (%) — target >= 99
+(
+  sum(increase(http_requests_total{job="devsecops-portfolio-api", namespace="devsecops-portfolio", status!~"5.."}[30d]))
+  or vector(0)
+)
+/
+clamp_min(
+  sum(increase(http_requests_total{job="devsecops-portfolio-api", namespace="devsecops-portfolio"}[30d])),
+  1e-9
+)
+* 100
+```
+
+- **Alerting / operational policy:**
+  - Remaining error budget `> 50%`: normal feature deployments continue.
+  - Rapid burn or budget `< 20%`: trigger warning alert, prioritize reliability fixes over new features.
+  - Budget exhausted (`availability < 99%`): freeze non-critical releases until stability is restored.
+
+#### 2. Difference Between SLI, SLO, and SLA
+
+| Concept | Role | Example (`devsecops-portfolio` API) | Audience / Consequence if missed |
+| :--- | :--- | :--- | :--- |
+| **SLI** (*Service Level Indicator*) | **The metric** — quantitative measurement of actual service behavior | `%` of non-`5xx` HTTP requests in `http_requests_total` | Internal observability signal (no target on its own) |
+| **SLO** (*Service Level Objective*) | **The internal target** — threshold the SLI must meet over a time window | Availability SLI **≥ 99%** over 30 days (error budget: `1%`) | Internal engineering/SRE teams; triggers alerts, release freezes, or remediation |
+| **SLA** (*Service Level Agreement*) | **The external contract** — formal promise to users/customers with penalties | Contractual commitment of **≥ 98.5%** monthly uptime | External customers & business; breach entails credits, refunds, or legal consequences |
+
+In short: **SLI** measures *what is happening*, **SLO** defines *what we aim to achieve internally*, and **SLA** defines *what we contractually promise externally* (typically set slightly looser than the SLO to keep a safety margin).
+
+---
+
+### 236. Créer une alerte Prometheus lorsque le SLO n'est plus respecté
+
+**Objective:** add Prometheus alerting rules in `k8s/prometheus-values.yaml` (and load them live into `ConfigMap/prometheus-server` in namespace `monitoring`) that fire when the API availability SLI drops below the **99% SLO**.
+
+#### 1. Alerting Rules (`k8s/prometheus-values.yaml`)
+
+Defined under `serverFiles.alerting_rules.yml` in group `devsecops-portfolio-api-slo` (`interval: 15s`):
+
+```yaml
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: devsecops-portfolio-api-slo
+        interval: 15s
+        rules:
+          - alert: ApiAvailabilitySLOBreached
+            expr: |
+              (
+                (
+                  sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api", status!~"5.."}[5m]))
+                  or on(namespace) (0 * sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])))
+                )
+                /
+                clamp_min(sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])), 1e-9)
+                * 100
+              ) < 99
+              and
+              sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0
+            for: 2m
+            labels:
+              severity: critical
+              slo: availability
+              service: devsecops-portfolio-api
+            annotations:
+              summary: "API availability SLO breached (< 99%) in {{ $labels.namespace }}"
+              description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}%, below the 99% SLO target in namespace {{ $labels.namespace }}."
+
+          - alert: ApiAvailabilitySLOBurnWarning
+            expr: |
+              (
+                (
+                  sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api", status!~"5.."}[5m]))
+                  or on(namespace) (0 * sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])))
+                )
+                /
+                clamp_min(sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])), 1e-9)
+                * 100
+              ) < 99.5
+              and
+              sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0
+            for: 1m
+            labels:
+              severity: warning
+              slo: availability
+              service: devsecops-portfolio-api
+            annotations:
+              summary: "API availability error budget burning fast (< 99.5%) in {{ $labels.namespace }}"
+              description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}% in namespace {{ $labels.namespace }} (warning threshold: 99.5%, SLO: 99%)."
+```
+
+- `and sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0` prevents false alerts when a namespace receives no traffic during the 5-minute window.
+- `ApiAvailabilitySLOBreached` (`severity: critical`) triggers after **2m** below **99%**; `ApiAvailabilitySLOBurnWarning` (`severity: warning`) provides early warning after **1m** below **99.5%**.
+
+#### 2. Deployment & Verification
+
+Because the Helm release `prometheus` was previously blocked from patching the Deployment by Kyverno (revision `6`), the rules were applied live directly to `ConfigMap/prometheus-server` (which `prometheus-server-configmap-reload` watches) while keeping `k8s/prometheus-values.yaml` in sync:
+
+```bash
+kubectl patch configmap prometheus-server -n monitoring --type=merge -p '{"data":{"alerting_rules.yml":"..."}}'
+kubectl exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
+  wget -qO- --post-data='' http://127.0.0.1:9090/-/reload
+
+kubectl exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
+  wget -qO- 'http://127.0.0.1:9090/api/v1/rules?type=alert'
+# devsecops-portfolio-api-slo ApiAvailabilitySLOBreached state=inactive health=ok lastEval=2026-12-20T19:02:35.654292599Z
+# devsecops-portfolio-api-slo ApiAvailabilitySLOBurnWarning state=inactive health=ok lastEval=2026-12-20T19:02:35.655372392Z
+```
+
+**Note:** Alertmanager is currently disabled (`alertmanager.enabled: false`) in this single-node lab, so alerts are evaluated and visible in Prometheus (`/api/v1/alerts` and the Prometheus UI **Alerts** tab) without sending external notifications.
