@@ -2794,6 +2794,6 @@ Tempo trace `c39873338dabb153728396d940fd1d2a` (`devsecops-portfolio-api`, `POST
 - Panel 2 (Loki): log line filtered by `correlationId=incident-233-1797761272` showing the same request with `traceId=c39873338dabb153728396d940fd1d2a`.
 - Panel 3 (Tempo): trace query for the same `POST /api/contact` incident trace in Tempo.
 
-![Grafana metric-log-trace correlation (task 233)](images/100-grafana-metric-log-trace-correlation.jpeg)
+![Grafana metric-log-trace correlation (task 233)](images/100-grafana-metric-log-trace-correlation.png)
 
 > Grafana access note (local): `kubectl --request-timeout=20s -n monitoring port-forward --address 127.0.0.1 svc/grafana 13020:80` then open `http://127.0.0.1:13020` (credentials from `monitoring/grafana-admin`, or local Grafana admin as configured). Loki/Tempo are ClusterIP services and are queried through Grafana datasources (`loki` / `tempo`) or `kubectl port-forward` (`svc/loki 3100:3100`, `svc/tempo 3200:3200`).
