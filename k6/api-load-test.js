@@ -2,6 +2,7 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 
 const BASE_URL = __ENV.BASE_URL || 'https://staging.portfolio.local';
+const P95_THRESHOLD_MS = Number(__ENV.K6_P95_THRESHOLD_MS || 500);
 
 export const options = {
   insecureSkipTLSVerify: true,
@@ -11,8 +12,8 @@ export const options = {
     { duration: '10s', target: 0 },  // ramp down to 0
   ],
   thresholds: {
-    http_req_failed: ['rate<0.01'],   // < 1% errors (matches 99% availability SLO)
-    http_req_duration: ['p(95)<500'], // 95% of requests under 500 ms
+    http_req_failed: ['rate<0.01'],                         // < 1% errors (matches 99% availability SLO)
+    http_req_duration: [`p(95)<${P95_THRESHOLD_MS}`],       // 95% of requests under threshold (default 500 ms)
   },
 };
 

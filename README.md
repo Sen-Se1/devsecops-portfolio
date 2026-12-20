@@ -3162,3 +3162,59 @@ Added sequential job **`k6-load-test`** (`needs: dast-zap`, `runs-on: ubuntu-24.
 
 - GitHub Actions YAML validated: `Jobs: ['frontend-tests', 'api-tests', 'secret-scanning', 'sast', 'iac-scan', 'docker-build', 'dast-zap', 'k6-load-test']` (`k6-load-test needs: dast-zap`).
 - `Jenkinsfile`: `stage('k6 Load Test (STAGING)')` placed immediately before `stage('Update GitOps Repo')`.
+- GitHub Actions run `#4` (`a4ebfd5`) passed all 8 sequential jobs in `10m 11s`, including `DAST Scan (OWASP ZAP)` (`1m 29s`) and `k6 Load Test Gate (STAGING)` (`59s`).
+
+---
+
+### 242. Définir un seuil de performance provoquant l'échec du pipeline
+
+**Objective:** verify that crossing a **k6** performance threshold exits with a non-zero status code (`99`) and blocks the CI/CD pipeline before promotion to **PRODUCTION**.
+
+#### 1. Configurable Threshold ([`k6/api-load-test.js`](k6/api-load-test.js))
+
+```javascript
+const P95_THRESHOLD_MS = Number(__ENV.K6_P95_THRESHOLD_MS || 500);
+
+thresholds: {
+  http_req_failed: ['rate<0.01'],
+  http_req_duration: [`p(95)<${P95_THRESHOLD_MS}`],
+},
+```
+
+#### 2. Failing Threshold Test (STAGING)
+
+```bash
+K6_P95_THRESHOLD_MS=1 k6 run --vus 5 --duration 8s k6/api-load-test.js
+echo "EXIT_CODE=$?"
+```
+
+**Observed Output:**
+
+```text
+  █ THRESHOLDS
+
+    http_req_duration
+    ✗ 'p(95)<1' p(95)=7.71ms
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 320     39.017038/s
+    checks_succeeded...: 100.00% 320 out of 320
+    checks_failed......: 0.00%   0 out of 320
+    http_req_duration..: avg=3.63ms min=1.32ms med=2.92ms max=13.73ms p(90)=6.53ms p(95)=7.71ms
+    http_req_failed....: 0.00%  0 out of 240
+    http_reqs..........: 240    29.262778/s
+
+level=error msg="thresholds on metrics 'http_req_duration' have been crossed"
+EXIT_CODE=99
+```
+
+#### 3. Pipeline Impact Comparison
+
+| Scenario | `p(95)` Threshold | Measured `p(95)` | Failed Requests | Exit Code | Pipeline Outcome |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Normal (`STAGING`)** | `< 500ms` | `8.59ms` | `0.00%` (`0 / 2631`) | `0` | ✅ Promotion allowed |
+| **Strict Threshold Test** | `< 1ms` | `7.71ms` | `0.00%` (`0 / 240`) | **`99`** | ❌ Pipeline fails & blocks promotion |
