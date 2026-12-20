@@ -2984,3 +2984,44 @@ Added to both `ApiAvailabilitySLOBreached` and `ApiAvailabilitySLOBurnWarning` i
 annotations:
   runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
 ```
+
+---
+
+## XLVI. DAST et tests de performance
+
+### 238. Ajouter OWASP ZAP au pipeline pour effectuer un scan DAST (DEV / STAGING)
+
+**Objective:** integrate **OWASP ZAP** (`ghcr.io/zaproxy/zaproxy:stable`, `zap-baseline.py`) into the CI/CD pipelines to perform automated Dynamic Application Security Testing (**DAST**) against the deployed application and archive the generated HTML/JSON/Markdown reports.
+
+#### 1. GitHub Actions ([`.github/workflows/activity-6-tests.yml`](.github/workflows/activity-6-tests.yml))
+
+Added sequential job `dast-zap` (`needs: docker-build`, `runs-on: ubuntu-24.04`):
+
+- If repository variable `DAST_TARGET_URL` is set (e.g., an externally reachable STAGING URL), ZAP scans it directly.
+- Otherwise, the job starts an ephemeral staging stack (`zap-api` + `zap-frontend` on `zap-net`) using the freshly built images, waits for `http://127.0.0.1:3000/`, runs `zap-baseline.py`, uploads `zap-reports/` (`zap-report.html`, `zap-report.json`, `zap-report.md`) as artifact `owasp-zap-dast-report-<sha>`, and cleans up the containers in `if: always()`.
+
+```yaml
+docker run --rm $DOCKER_NET_FLAG \
+  -v "$PWD/zap-reports:/zap/wrk:rw" \
+  ghcr.io/zaproxy/zaproxy:stable \
+  zap-baseline.py \
+  -t "$TARGET_URL" \
+  -r zap-report.html \
+  -J zap-report.json \
+  -w zap-report.md \
+  -I
+```
+
+#### 2. Jenkins Pipeline ([`Jenkinsfile`](Jenkinsfile))
+
+Added stage **`DAST Scan (OWASP ZAP)`** after `Update GitOps Repo`:
+
+- Targets `${env.DAST_TARGET_URL ?: 'https://staging.portfolio.local'}` (verified live: frontend `/` HTTP `200`, API `/api/health` HTTP `200`).
+- Resolves `staging.portfolio.local` and `dev.portfolio.local` to `192.168.122.115` via `--add-host`.
+- Archives `zap-reports/*` with `archiveArtifacts`.
+- `zap-reports/` was added to [`.gitignore`](.gitignore) so local scan outputs are never committed.
+
+#### 3. Verification
+
+- GitHub Actions YAML validated: `Jobs: ['frontend-tests', 'api-tests', 'secret-scanning', 'sast', 'iac-scan', 'docker-build', 'dast-zap']` (`dast-zap needs: docker-build`).
+- Live staging endpoints verified: `https://staging.portfolio.local/` → HTTP `200`, `https://staging.portfolio.local/api/health` → HTTP `200`.

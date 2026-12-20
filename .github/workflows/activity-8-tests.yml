@@ -500,3 +500,92 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: '1'
+
+  dast-zap:
+    name: "DAST Scan (OWASP ZAP)"
+    needs: docker-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Prepare ZAP report directory
+        run: mkdir -p zap-reports
+
+      - name: Start ephemeral staging stack (when DAST_TARGET_URL is unset)
+        if: vars.DAST_TARGET_URL == ''
+        env:
+          FRONTEND_IMG: ghcr.io/${{ github.repository_owner }}/devsecops-portfolio-frontend:${{ github.sha }}
+          API_IMG: ghcr.io/${{ github.repository_owner }}/devsecops-portfolio-api:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Normalize image owner to lowercase to match docker-build
+          FRONTEND_IMG="${FRONTEND_IMG,,}"
+          API_IMG="${API_IMG,,}"
+          docker network create zap-net || true
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            docker build -t "$FRONTEND_IMG" -f ./Dockerfile .
+            docker build -t "$API_IMG" -f ./api/Dockerfile ./api
+          fi
+
+          docker run -d --name zap-api --network zap-net \
+            -e NODE_ENV=production \
+            -e API_PORT=4000 \
+            -e CORS_ORIGIN=http://zap-frontend:3000 \
+            -e FLOCI_ENABLED=false \
+            "$API_IMG"
+
+          docker run -d --name zap-frontend --network zap-net \
+            -e API_URL=http://zap-api:4000 \
+            -p 3000:3000 \
+            "$FRONTEND_IMG"
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null 2>&1; then
+              echo "Frontend is ready for ZAP scan."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for ephemeral staging frontend."
+          docker logs zap-frontend || true
+          exit 1
+
+      - name: Run OWASP ZAP Baseline Scan
+        env:
+          TARGET_URL: ${{ vars.DAST_TARGET_URL != '' && vars.DAST_TARGET_URL || 'http://zap-frontend:3000' }}
+        run: |
+          set -euo pipefail
+          chmod 777 zap-reports
+          DOCKER_NET_FLAG=""
+          if [ -z "${{ vars.DAST_TARGET_URL }}" ]; then
+            DOCKER_NET_FLAG="--network zap-net"
+          fi
+
+          docker run --rm $DOCKER_NET_FLAG \
+            -v "$PWD/zap-reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+            -t "$TARGET_URL" \
+            -r zap-report.html \
+            -J zap-report.json \
+            -w zap-report.md \
+            -I
+
+      - name: Upload OWASP ZAP DAST reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: owasp-zap-dast-report-${{ github.sha }}
+          path: zap-reports/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Cleanup ephemeral staging stack
+        if: always() && vars.DAST_TARGET_URL == ''
+        run: |
+          docker rm -f zap-frontend zap-api >/dev/null 2>&1 || true
+          docker network rm zap-net >/dev/null 2>&1 || true

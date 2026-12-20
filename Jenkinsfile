@@ -412,6 +412,31 @@ pipeline {
                 }
             }
         }
+
+        stage('DAST Scan (OWASP ZAP)') {
+            steps {
+                script {
+                    def targetUrl = env.DAST_TARGET_URL ?: 'https://staging.portfolio.local'
+                    sh """
+                        set -eu
+                        mkdir -p zap-reports
+                        chmod 777 zap-reports
+                        docker run --rm \
+                          --add-host staging.portfolio.local:192.168.122.115 \
+                          --add-host dev.portfolio.local:192.168.122.115 \
+                          -v "\$PWD/zap-reports:/zap/wrk:rw" \
+                          ghcr.io/zaproxy/zaproxy:stable \
+                          zap-baseline.py \
+                          -t "${targetUrl}" \
+                          -r zap-report.html \
+                          -J zap-report.json \
+                          -w zap-report.md \
+                          -I
+                    """
+                }
+                archiveArtifacts artifacts: 'zap-reports/*', allowEmptyArchive: true
+            }
+        }
     }
 
     post {
