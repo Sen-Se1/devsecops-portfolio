@@ -109,6 +109,7 @@ serverFiles:
             annotations:
               summary: "API availability SLO breached (< 99%) in {{ $labels.namespace }}"
               description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}%, below the 99% SLO target in namespace {{ $labels.namespace }}."
+              runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
 
           - alert: ApiAvailabilitySLOBurnWarning
             expr: |
@@ -131,3 +132,4 @@ serverFiles:
             annotations:
               summary: "API availability error budget burning fast (< 99.5%) in {{ $labels.namespace }}"
               description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}% in namespace {{ $labels.namespace }} (warning threshold: 99.5%, SLO: 99%)."
+              runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"

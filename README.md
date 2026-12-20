@@ -2920,6 +2920,7 @@ serverFiles:
             annotations:
               summary: "API availability SLO breached (< 99%) in {{ $labels.namespace }}"
               description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}%, below the 99% SLO target in namespace {{ $labels.namespace }}."
+              runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
 
           - alert: ApiAvailabilitySLOBurnWarning
             expr: |
@@ -2942,6 +2943,7 @@ serverFiles:
             annotations:
               summary: "API availability error budget burning fast (< 99.5%) in {{ $labels.namespace }}"
               description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}% in namespace {{ $labels.namespace }} (warning threshold: 99.5%, SLO: 99%)."
+              runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
 ```
 
 - `and sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0` prevents false alerts when a namespace receives no traffic during the 5-minute window.
@@ -2963,3 +2965,22 @@ kubectl exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
 ```
 
 **Note:** Alertmanager is currently disabled (`alertmanager.enabled: false`) in this single-node lab, so alerts are evaluated and visible in Prometheus (`/api/v1/alerts` and the Prometheus UI **Alerts** tab) without sending external notifications.
+
+---
+
+### 237. Rédiger un runbook associé à l'alerte SLO
+
+**Objective:** provide a step-by-step operational runbook for `ApiAvailabilitySLOBreached` / `ApiAvailabilitySLOBurnWarning` and link it directly from the Prometheus alert `runbook_url` annotation.
+
+#### 1. Runbook File
+
+- [`runbooks/api-availability-slo.md`](runbooks/api-availability-slo.md): covers alert overview, immediate triage (`kubectl get pods`, events, rollout history), diagnosis across **Prometheus** (`http_requests_total`), **Loki** (`correlationId`), **Tempo** (`traceId`), **PostgreSQL** and **Floci**, remediation actions (rollback, pod restart, dependency recovery, scaling), verification, and post-incident error-budget follow-up.
+
+#### 2. Alert Annotation Link
+
+Added to both `ApiAvailabilitySLOBreached` and `ApiAvailabilitySLOBurnWarning` in [`k8s/prometheus-values.yaml`](k8s/prometheus-values.yaml) and reloaded live into `ConfigMap/prometheus-server`:
+
+```yaml
+annotations:
+  runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
+```
