@@ -1,0 +1,94 @@
+name: Floci Integration Tests
+
+on:
+  push:
+    branches:
+      - main
+      - Activite-6
+  pull_request:
+    branches:
+      - main
+      - Activite-6
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: floci-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-floci-integration:
+    name: "API Integration Tests (PostgreSQL + Floci)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: portfolio_test
+          POSTGRES_USER: portfolio_user
+          POSTGRES_PASSWORD: portfolio_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U portfolio_user -d portfolio_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      floci:
+        image: floci/floci:latest
+        ports:
+          - 4566:4566
+        options: >-
+          --health-cmd "/usr/local/bin/healthcheck.sh"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-start-period 10s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: api
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://portfolio_user:portfolio_pass@localhost:5432/portfolio_test?schema=public
+      CORS_ORIGIN: http://localhost:3000
+      FLOCI_ENABLED: "true"
+      FLOCI_STRICT: "true"
+      FLOCI_ENDPOINT: http://localhost:4566
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      FLOCI_S3_BUCKET: devsecops-portfolio-bucket
+      FLOCI_SQS_QUEUE_NAME: contact-notifications
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - name: Install API dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
+
+      - name: Verify Floci container readiness
+        run: curl -fsS http://localhost:4566/_floci/init
+
+      - name: Run API unit & integration tests against Floci
+        run: npm test
+

@@ -1,0 +1,61 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: devsecops-portfolio
+  namespace: argocd
+  labels:
+    project: devsecops-portfolio
+spec:
+  generators:
+    - list:
+        elements:
+          - environment: dev
+            namespace:   portfolio-dev
+            path:        overlays/dev
+            createNS:    "true"
+
+          - environment: staging
+            namespace:   portfolio-staging
+            path:        overlays/staging
+            createNS:    "true"
+
+          - environment: production
+            namespace:   devsecops-portfolio
+            path:        overlays/production
+            createNS:    "false"
+
+  template:
+    metadata:
+      name: "devsecops-portfolio-{{environment}}"
+      namespace: argocd
+      labels:
+        project:     devsecops-portfolio
+        environment: "{{environment}}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: default
+
+      source:
+        repoURL:        https://github.com/Sen-Se1/devsecops-portfolio-gitops.git
+        targetRevision: main
+        path:           "{{path}}"
+
+      destination:
+        server:    https://kubernetes.default.svc
+        namespace: "{{namespace}}"
+
+      syncPolicy:
+        automated:
+          prune:     false   # never delete resources absent from Git
+          selfHeal:  true    # auto-revert manual cluster changes
+        syncOptions:
+          - "CreateNamespace={{createNS}}"
+          - ServerSideApply=true
+
+      ignoreDifferences:
+        - group: apps
+          kind:  Deployment
+          jsonPointers:
+            - /status

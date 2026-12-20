@@ -1,0 +1,88 @@
+replicas: 1
+testFramework:
+  enabled: false
+persistence:
+  enabled: true
+  type: pvc
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  size: 2Gi
+initChownData:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+
+adminUser: admin
+adminPassword: "admin123" 
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.monitoring.svc.cluster.local:80
+        isDefault: true
+        editable: false
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        access: proxy
+        url: http://tempo.observability.svc.cluster.local:3200
+        isDefault: false
+        editable: false
+        jsonData:
+          httpMethod: GET
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: '-5m'
+            spanEndTimeShift: '5m'
+            filterByTraceID: false
+            filterBySpanID: false
+            customQuery: true
+            query: '{namespace="devsecops-portfolio", app="api"}'
+          serviceMap:
+            datasourceUid: PBFA97CFB590B2093
+          nodeGraph:
+            enabled: true
+      - name: Loki
+        type: loki
+        uid: loki
+        access: proxy
+        url: http://loki.observability.svc.cluster.local:3100
+        isDefault: false
+        editable: false
+        jsonData:
+          derivedFields:
+            - name: traceId
+              matcherRegex: '"traceId":"([a-f0-9]+)"'
+              url: '$${__value.raw}'
+              datasourceUid: tempo
+              matcherType: regex
+            - name: correlationId
+              matcherRegex: '"correlationId":"([^"]+)"'
+              url: ''
+              matcherType: regex
+
+ingress:
+  enabled: true
+  ingressClassName: traefik
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  hosts:
+    - grafana.portfolio.local
+  path: /
+  pathType: Prefix
+  tls:
+    - secretName: grafana-portfolio-tls
+      hosts:
+        - grafana.portfolio.local
