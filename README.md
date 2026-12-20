@@ -2993,7 +2993,7 @@ annotations:
 
 **Objective:** integrate **OWASP ZAP** (`ghcr.io/zaproxy/zaproxy:stable`, `zap-baseline.py`) into the CI/CD pipelines to perform automated Dynamic Application Security Testing (**DAST**) against the deployed application and archive the generated HTML/JSON/Markdown reports.
 
-#### 1. GitHub Actions ([`.github/workflows/activity-6-tests.yml`](.github/workflows/activity-6-tests.yml))
+#### 1. GitHub Actions ([`.github/workflows/activity-8-tests.yml`](.github/workflows/activity-8-tests.yml))
 
 Added sequential job `dast-zap` (`needs: docker-build`, `runs-on: ubuntu-24.04`):
 
