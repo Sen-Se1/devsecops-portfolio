@@ -2800,7 +2800,7 @@ Tempo trace `c39873338dabb153728396d940fd1d2a` (`devsecops-portfolio-api`, `POST
 
 ---
 
-## 45. SLI, SLO et alerting
+## XLV. SLI, SLO et alerting
 
 ### 234. Définir un SLI de disponibilité de l'API
 
