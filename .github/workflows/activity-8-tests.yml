@@ -589,3 +589,77 @@ jobs:
         run: |
           docker rm -f zap-frontend zap-api >/dev/null 2>&1 || true
           docker network rm zap-net >/dev/null 2>&1 || true
+
+  k6-load-test:
+    name: "k6 Load Test Gate (STAGING)"
+    needs: dast-zap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Start ephemeral staging API (when K6_TARGET_URL is unset)
+        if: vars.K6_TARGET_URL == ''
+        env:
+          API_IMG: ghcr.io/${{ github.repository_owner }}/devsecops-portfolio-api:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          API_IMG="${API_IMG,,}"
+          docker network create k6-net || true
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            docker build -t "$API_IMG" -f ./api/Dockerfile ./api
+          fi
+
+          docker run -d --name k6-api --network k6-net \
+            -e NODE_ENV=production \
+            -e API_PORT=4000 \
+            -e CORS_ORIGIN=http://localhost:3000 \
+            -e FLOCI_ENABLED=false \
+            -p 4000:4000 \
+            "$API_IMG"
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4000/api/health >/dev/null 2>&1; then
+              echo "API is ready for k6 load test."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for ephemeral staging API."
+          docker logs k6-api || true
+          exit 1
+
+      - name: Run k6 load test against STAGING
+        env:
+          BASE_URL: ${{ vars.K6_TARGET_URL != '' && vars.K6_TARGET_URL || 'http://k6-api:4000' }}
+        run: |
+          set -euo pipefail
+          DOCKER_NET_FLAG=""
+          if [ -z "${{ vars.K6_TARGET_URL }}" ]; then
+            DOCKER_NET_FLAG="--network k6-net"
+          fi
+
+          docker run --rm $DOCKER_NET_FLAG \
+            -e BASE_URL="$BASE_URL" \
+            -v "$PWD:/scripts:ro" \
+            -v "$PWD:/out:rw" \
+            grafana/k6:latest \
+            run --summary-export /out/k6-summary.json /scripts/k6/api-load-test.js
+
+      - name: Upload k6 load test summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: k6-load-test-summary-${{ github.sha }}
+          path: k6-summary.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Cleanup ephemeral staging API
+        if: always() && vars.K6_TARGET_URL == ''
+        run: |
+          docker rm -f k6-api >/dev/null 2>&1 || true
+          docker network rm k6-net >/dev/null 2>&1 || true

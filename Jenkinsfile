@@ -369,6 +369,27 @@ pipeline {
             }
         }
 
+        stage('k6 Load Test (STAGING)') {
+            steps {
+                script {
+                    def targetUrl = env.K6_TARGET_URL ?: 'https://staging.portfolio.local'
+                    sh """
+                        set -eu
+                        rm -f k6-summary.json
+                        docker run --rm \
+                          --add-host staging.portfolio.local:192.168.122.115 \
+                          --add-host dev.portfolio.local:192.168.122.115 \
+                          -e BASE_URL="${targetUrl}" \
+                          -v "\$PWD:/scripts:ro" \
+                          -v "\$PWD:/out:rw" \
+                          grafana/k6:latest \
+                          run --summary-export /out/k6-summary.json /scripts/k6/api-load-test.js
+                    """
+                }
+                archiveArtifacts artifacts: 'k6-summary.json', allowEmptyArchive: true
+            }
+        }
+
         stage('Update GitOps Repo') {
             steps {
                 script {

@@ -3094,3 +3094,71 @@ docker run --rm --network zap-net -v "$PWD/zap-reports/after:/zap/wrk:rw" \
 ```
 
 All **8** original missing-header / `X-Powered-By` alerts (**2 Medium** + **6 Low**) now report **`PASS`** (`FAIL-NEW: 0`, `PASS: 63`). The remaining `CSP: unsafe-inline` notices are expected with static Next.js rendering and can be tightened further by switching to per-request CSP nonces if needed.
+
+---
+
+### 240. Installer k6 et créer un test de charge simple pour l'API
+
+**Objective:** install **k6** (`v2.4.0`), write a reproducible load test covering the main read endpoints of the API (`/api/health`, `/api/projects`, `/api/skills`), and validate error rate and latency thresholds against `https://staging.portfolio.local`.
+
+#### 1. Installation
+
+```bash
+TAG=$(curl -fsSL https://api.github.com/repos/grafana/k6/releases/latest | grep -oE '"tag_name": "v[0-9.]+"' | head -n1 | cut -d'"' -f4)
+curl -fsSL "https://github.com/grafana/k6/releases/download/${TAG}/k6-${TAG}-linux-amd64.tar.gz" -o /tmp/k6.tar.gz
+tar -xzf /tmp/k6.tar.gz -C /tmp
+install -m 0755 "/tmp/k6-${TAG}-linux-amd64/k6" ~/.local/bin/k6
+rm -rf /tmp/k6.tar.gz "/tmp/k6-${TAG}-linux-amd64"
+k6 version
+# k6 v2.4.0 (commit/dd9395906d, go1.26.11, linux/amd64)
+```
+
+#### 2. Load Test Script ([`k6/api-load-test.js`](k6/api-load-test.js))
+
+- **Stages:** `10s -> 10 VUs`, `20s -> 20 VUs`, `10s -> 0 VUs` (`40s` total).
+- **Endpoints tested:** `GET /api/health` (`status === 200` & `json('status') === 'ok'`), `GET /api/projects` (`200`), `GET /api/skills` (`200`).
+- **Thresholds (aligned with the 99% availability SLO):**
+  - `http_req_failed: ['rate<0.01']`
+  - `http_req_duration: ['p(95)<500']`
+
+#### 3. Execution & Results
+
+```bash
+k6 run k6/api-load-test.js
+# Override target if needed: BASE_URL=https://portfolio.local k6 run k6/api-load-test.js
+```
+
+| Metric | Result | Threshold |
+| :--- | :---: | :---: |
+| **Total HTTP Requests** | `2631` (`65.04 req/s`) | — |
+| **Iterations** | `877` (`21.68 iter/s`) | — |
+| **Checks Passed** | `3508 / 3508` (`100.00%`) | — |
+| **Failed Requests (`http_req_failed`)** | `0.00%` (`0 / 2631`) | `< 1%` ✅ |
+| **Latency `avg` / `med` / `p(90)` / `p(95)` / `max`** | `3.99ms` / `2.84ms` / `6.20ms` / **`8.59ms`** / `71.74ms` | `p(95) < 500ms` ✅ |
+
+---
+
+### 241. Exécuter automatiquement le test k6 sur STAGING avant toute promotion vers PRODUCTION
+
+**Objective:** enforce an automated **k6** performance and reliability gate against **STAGING** before any promotion to **PRODUCTION** in both CI/CD pipelines.
+
+#### 1. Jenkins Promotion Gate ([`Jenkinsfile`](Jenkinsfile))
+
+Added stage **`k6 Load Test (STAGING)`** directly **before** `stage('Update GitOps Repo')`:
+
+- Runs `grafana/k6:latest` via Docker with `k6/api-load-test.js` targeting `${env.K6_TARGET_URL ?: 'https://staging.portfolio.local'}` (`--add-host staging.portfolio.local:192.168.122.115`).
+- Exports and archives `k6-summary.json` (added to [`.gitignore`](.gitignore)).
+- If any threshold fails (`http_req_failed >= 1%` or `p(95) >= 500ms`), `k6` exits with a non-zero status code, halting the pipeline **before** `Update GitOps Repo` can promote image tags to `PRODUCTION`.
+
+#### 2. GitHub Actions Gate ([`.github/workflows/activity-8-tests.yml`](.github/workflows/activity-8-tests.yml))
+
+Added sequential job **`k6-load-test`** (`needs: dast-zap`, `runs-on: ubuntu-24.04`):
+
+- Targets `vars.K6_TARGET_URL` when set (external STAGING environment), otherwise starts an ephemeral API container (`k6-api`) from the freshly built image on `k6-net`.
+- Runs `grafana/k6:latest` with `k6/api-load-test.js` and uploads `k6-summary.json` as artifact `k6-load-test-summary-<sha>` (using pinned `actions/upload-artifact` SHA).
+- Cleans up the ephemeral container and network in `if: always()`.
+
+#### 3. Verification
+
+- GitHub Actions YAML validated: `Jobs: ['frontend-tests', 'api-tests', 'secret-scanning', 'sast', 'iac-scan', 'docker-build', 'dast-zap', 'k6-load-test']` (`k6-load-test needs: dast-zap`).
+- `Jenkinsfile`: `stage('k6 Load Test (STAGING)')` placed immediately before `stage('Update GitOps Repo')`.
