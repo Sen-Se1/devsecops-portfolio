@@ -1,0 +1,27 @@
+---
+- name: Bootstrap VM — system update and SSH hardening
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: baseline
+
+- name: Install Docker Engine
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: docker
+  tasks:
+    - name: Add vagrant user to docker group
+      ansible.builtin.user:
+        name: vagrant
+        groups: docker
+        append: true
+
+- name: Install K3s
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: k3s

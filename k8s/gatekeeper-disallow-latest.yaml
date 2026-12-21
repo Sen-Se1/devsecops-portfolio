@@ -1,0 +1,69 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: disallowlatesttag
+  annotations:
+    description: >-
+      Rewrite of the Kyverno disallow-latest-tag policy using OPA Rego.
+      Rejects any Pod whose containers reference an image with the :latest
+      tag, or with no tag at all (which also defaults to latest).
+spec:
+  crd:
+    spec:
+      names:
+        kind: DisallowLatestTag   # becomes a new CRD on the cluster
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            message:
+              type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package disallowlatesttag
+
+        # violation fires once per offending container
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          image     := container.image
+
+          # block if the tag is explicitly :latest
+          endswith(image, ":latest")
+
+          msg := sprintf(
+            "container '%v' uses image '%v' — the ':latest' tag is not allowed. Use an explicit version tag or digest.",
+            [container.name, image]
+          )
+        }
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          image     := container.image
+
+          # block if there is no tag at all (no colon in the image name
+          # after the last slash — defaults to :latest on pull)
+          name_part := split(image, "/")[count(split(image, "/")) - 1]
+          not contains(name_part, ":")
+
+          msg := sprintf(
+            "container '%v' uses image '%v' with no tag — this defaults to ':latest'. Specify an explicit version tag or digest.",
+            [container.name, image]
+          )
+        }
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: DisallowLatestTag
+metadata:
+  name: disallow-latest-tag
+spec:
+  enforcementAction: deny       # deny = block at admission (equivalent to Kyverno Enforce)
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+    excludedNamespaces:         # mirror the Kyverno exclusion list
+      - kube-system
+      - kyverno
+      - gatekeeper-system
+      - cert-manager

@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: non-compliant-app
+  namespace: devsecops-portfolio
+  labels:
+    app: non-compliant-app
+    project: devsecops-portfolio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: non-compliant-app
+  template:
+    metadata:
+      labels:
+        app: non-compliant-app
+    spec:
+      containers:
+        - name: non-compliant-app
+          image: nginx:latest          # 172 – forbidden :latest tag
+          ports:
+            - containerPort: 80
+          securityContext:
+            privileged: true           # 173 – privileged container
+                                       # 174 – runAsNonRoot absent → root
+                                       # 175 – no resources block at all

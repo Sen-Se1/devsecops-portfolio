@@ -1,0 +1,37 @@
+replicaCount: 1
+
+extraEnv:
+  - name: AWS_SECRETSMANAGER_ENDPOINT
+    value: http://floci.floci.svc.cluster.local:4566
+  - name: AWS_STS_ENDPOINT
+    value: http://floci.floci.svc.cluster.local:4566
+  - name: AWS_EC2_METADATA_DISABLED
+    value: "true"
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+
+webhook:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+certController:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

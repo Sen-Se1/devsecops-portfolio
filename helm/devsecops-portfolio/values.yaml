@@ -1,0 +1,70 @@
+frontend:
+  image:
+    repository: sen5e1/devsecops-portfolio-frontend
+    tag: "8baaab40cdaf0b1134dd3a33c5e7a11ea56867a3"
+    pullPolicy: Always
+  replicas: 2
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 3000
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  config:
+    NODE_ENV: "production"
+    NEXT_TELEMETRY_DISABLED: "1"
+    PORT: "3000"
+    HOSTNAME: "0.0.0.0"
+    API_URL: "http://api:4000"
+
+api:
+  image:
+    repository: sen5e1/devsecops-portfolio-api
+    tag: "8baaab40cdaf0b1134dd3a33c5e7a11ea56867a3"
+    pullPolicy: Always
+  replicas: 2
+  service:
+    type: ClusterIP
+    port: 4000
+    targetPort: 4000
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  config:
+    NODE_ENV: "production"
+    API_PORT: "4000"
+  secretRefs:
+    - api-secret
+    - postgres-secret
+    - floci-secret
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  host: portfolio.local
+  tlsSecretName: portfolio-tls-secret
+  paths:
+    api:
+      path: /api
+      pathType: Prefix
+    frontend:
+      path: /
+      pathType: Prefix
+
+serviceAccount:
+  name: portfolio-sa
+
+nameOverride: ""
+fullnameOverride: ""

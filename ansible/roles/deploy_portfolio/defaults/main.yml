@@ -1,0 +1,6 @@
+---
+portfolio_repo: "https://github.com/Sen-Se1/devsecops-portfolio.git"
+portfolio_branch: "Activite-4"
+portfolio_dir: "/opt/devsecops-portfolio"
+portfolio_frontend_port: 3000
+portfolio_frontend_url: "http://192.168.122.125:3000"

@@ -1,0 +1,35 @@
+replicas: 1
+
+tempo:
+  # No anonymous usage reporting from this lab cluster.
+  reportingEnabled: false
+
+  # Chart default is 1024 MB, which would exhaust the container limit below.
+  memBallastSizeMbs: 128
+
+  # Keep local block storage bounded on the single-node cluster.
+  retention: 24h
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+  # Default receivers already expose OTLP gRPC :4317 and HTTP :4318.
+  storage:
+    trace:
+      backend: local
+      local:
+        path: /var/tempo/traces
+      wal:
+        path: /var/tempo/wal
+
+persistence:
+  enabled: true
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  size: 5Gi
