@@ -537,9 +537,9 @@ In this repository, Helm manages the main `devsecops-portfolio` release, while K
 
 ---
 
-## XXXIX. GitOps avec Argo CD
+## XXXIX. GitOps with Argo CD
 
-### 205. Installer Argo CD
+### 205. Install Argo CD
 
 **Objective:** Deploy Argo CD on the K3s cluster as the GitOps engine. Argo CD continuously reconciles the cluster state against manifests stored in Git — any drift is detected and can be auto-corrected.
 
@@ -680,7 +680,7 @@ curl http://localhost:8080/api/version  # → {"Version":"v2.14.11+8283115",...}
 
 ---
 
-### 206. Créer le dépôt GitOps devsecops-portfolio-gitops
+### 206. Create the GitOps repository devsecops-portfolio-gitops
 
 **Objective:** Create a dedicated GitHub repository that holds only the Kubernetes manifests for the portfolio application. Separating manifests from application code is the foundational GitOps principle — the repo becomes the single source of truth for the cluster state.
 
@@ -728,7 +728,7 @@ resources:
 
 ---
 
-### 207. Configurer Argo CD pour déployer automatiquement frontend et API
+### 207. Configure Argo CD to automatically deploy the frontend and API
 
 **Objective:** Create an ArgoCD `Application` resource that connects the gitops repo to the cluster, enables automated sync, and self-heals any manual drift.
 
@@ -820,7 +820,7 @@ portfolio-ingress (Ingress)   Synced / Healthy
 
 ---
 
-### 208. Modifier les replicas dans Git et vérifier la synchronisation automatique
+### 208. Change the replicas in Git and verify automatic synchronization
 
 **Objective:** Demonstrate the GitOps loop end-to-end: edit a manifest in the gitops repo, push to `main`, and confirm that ArgoCD detects the change and applies it to the cluster without any `kubectl` intervention.
 
@@ -918,7 +918,7 @@ A third pod was created automatically — no `kubectl scale` or `kubectl apply` 
 
 ---
 
-### 209. Self-healing — Argo CD détecte et corrige la dérive manuelle
+### 209. Self-healing — Argo CD detects and corrects manual drift
 
 **Objective:** Demonstrate ArgoCD's `selfHeal` behaviour: introduce drift by editing the cluster directly with `kubectl`, then confirm that ArgoCD detects the divergence from Git and restores the declared state without any human action.
 
@@ -1022,7 +1022,7 @@ Updated health status: Progressing → Healthy     ← 3 pods ready
 
 ---
 
-### 210. Modifier la version de l'image dans le dépôt GitOps
+### 210. Change the image version in the GitOps repository
 
 **Objective:** Update the API container image in the gitops repo and confirm that ArgoCD detects the change, rolls out the new image with a zero-downtime rolling update, and marks the application `Synced / Healthy`.
 
@@ -1124,9 +1124,9 @@ curl -sk https://portfolio.local/api/health
 
 ---
 
-## XL. Environnements GitOps
+## XL. GitOps Environments
 
-### 211. Organiser le dépôt GitOps en trois environnements
+### 211. Organize the GitOps repository into three environments
 
 **Objective:** Restructure `devsecops-portfolio-gitops` using the **Kustomize base + overlays** pattern so that dev, staging, and production share the same manifests but differ only in what each environment needs to override.
 
@@ -1261,7 +1261,7 @@ ArgoCD production application (`apps/devsecops-portfolio/`) delegates to `overla
 
 ---
 
-### 212. Déployer les trois environnements avec des configurations différentes
+### 212. Deploy the three environments with different configurations
 
 **Objective:** Create one ArgoCD `Application` per environment and confirm that each deploys with the correct namespace, image, replica count, and configuration.
 
@@ -1411,7 +1411,7 @@ frontend   3/3     sen5e1/devsecops-portfolio-frontend@sha256:6ec5f1...
 
 ---
 
-### 213. Promotion GitOps sans reconstruire l'image — DEV → STAGING → PRODUCTION
+### 213. GitOps promotion without rebuilding the image — DEV → STAGING → PRODUCTION
 
 **Objective:** Promote a validated image tag through environments using only Git commits. The same container binary moves from dev to staging to production — no `docker build`, no `docker push`, no `kubectl` commands.
 
@@ -1530,7 +1530,7 @@ All three Applications converge on the same gitops commit `7d1301f`.
 
 ---
 
-### 214. Vérifier que la même image signée est utilisée dans les trois environnements
+### 214. Verify that the same signed image is used in all three environments
 
 **Objective:** Confirm that the exact same container image digest (not just the same tag) is running in all three environments, and prove it is signed with a known key — so no environment can silently run a different binary.
 
@@ -1647,7 +1647,7 @@ cosign verify-blob --key cosign/cosign.pub \
 
 ---
 
-### 215. Argo CD ApplicationSet — générer les trois applications depuis un seul manifest
+### 215. Argo CD ApplicationSet — generate the three applications from a single manifest
 
 **Objective:** Replace the three individual `Application` manifests with a single `ApplicationSet` that uses a List generator to produce one `Application` per environment. Adding or removing an environment becomes a one-line change in the generator list.
 
@@ -1799,9 +1799,9 @@ All three Applications share the same gitops revision `7d1301f` and are `Synced 
 
 ---
 
-## XLI. Pipeline CI/CD GitOps
+## XLI. GitOps CI/CD Pipeline
 
-### 216. Faire évoluer Jenkins pour piloter le flux GitOps complet
+### 216. Extend Jenkins to drive the complete GitOps flow
 
 **Objective:** Extend the Jenkins pipeline so one run validates code, secures artifacts, publishes images, then updates the GitOps repository. The cluster is reconciled by ArgoCD from Git (no `kubectl apply` from CI).
 
@@ -1863,13 +1863,13 @@ The signing/publish/GitOps steps are guarded so the pipeline remains runnable in
 
 **Pipeline complet (capture):**
 
-![216 — Jenkins pipeline GitOps complet : tests, scans, build, SBOM, signature, publication et mise à jour GitOps](images/95-jenkins-gitops-pipeline-1.png)
+![216 — Jenkins complete GitOps pipeline: tests, scans, build, SBOM, signing, publishing and GitOps update](images/95-jenkins-gitops-pipeline-1.png)
 
-![216 — Jenkins pipeline GitOps complet : tests, scans, build, SBOM, signature, publication et mise à jour GitOps](images/95-jenkins-gitops-pipeline-2.png)
+![216 — Jenkins complete GitOps pipeline: tests, scans, build, SBOM, signing, publishing and GitOps update](images/95-jenkins-gitops-pipeline-2.png)
 
 ---
 
-### 217. Vérifier qu'Argo CD détecte la nouvelle version et met à jour l'application dans K3s
+### 217. Verify that Argo CD detects the new version and updates the application in K3s
 
 **Objective:** confirm that a version pushed to the GitOps repository is picked up by Argo CD and applied automatically to the K3s cluster — without any `kubectl apply` from CI.
 
@@ -1913,7 +1913,7 @@ The three Applications are generated from the single ApplicationSet (task 215), 
 
 ---
 
-### 218. Exécuter les migrations de base de données lors de la livraison (hook Argo CD PreSync)
+### 218. Run database migrations during delivery (Argo CD PreSync hook)
 
 **Objective:** run `prisma migrate deploy` automatically **before** the API Deployment is updated by Argo CD. The migration is part of the GitOps delivery, not a manual `kubectl` step and not something Jenkins executes against the cluster.
 
@@ -1985,9 +1985,9 @@ kubectl logs job/db-migrate -n devsecops-portfolio
 
 ---
 
-## XLIV. Monitoring applicatif
+## XLIV. Application Monitoring
 
-### 219. Installer Prometheus dans le cluster
+### 219. Install Prometheus in the cluster
 
 **Objective:** install a Prometheus server in K3s, scraping the cluster and the node exporter, with resource requests/limits and a non-root security context that satisfy the cluster-wide Kyverno policies.
 
@@ -2037,7 +2037,7 @@ Prometheus is reachable in-cluster at `prometheus-server.monitoring.svc.cluster.
 
 ---
 
-### 220. Installer Grafana et le connecter à Prometheus
+### 220. Install Grafana and connect it to Prometheus
 
 **Objective:** install Grafana in the same namespace and provision the Prometheus datasource automatically, so no manual "Add data source" step is needed.
 
@@ -2109,7 +2109,7 @@ Then reopen `https://grafana.portfolio.local` and accept the self-signed certifi
 
 ---
 
-### 221. Importer un dashboard de vue d'ensemble du cluster
+### 221. Import a cluster overview dashboard
 
 **Objective:** import a Grafana dashboard showing at least CPU, memory, pod count and container restarts, all from the Prometheus datasource provisioned in task 220.
 
@@ -2163,7 +2163,7 @@ Open it directly at `http://127.0.0.1:3000/d/devsecops-cluster-overview/devsecop
 
 ---
 
-### 222. Exposer des métriques applicatives dans l'API
+### 222. Expose application metrics in the API
 
 **Objective:** add a `GET /api/metrics` route that exposes HTTP request count, errors and latency in Prometheus text exposition format, without adding a dependency to the API image.
 
@@ -2195,7 +2195,7 @@ npx jest tests/metrics.test.js --runInBand
 # Test Suites: 1 passed, 1 total — Tests: 1 passed, 1 total
 ```
 
-**Exemple de métrique** returned by `curl http://localhost:4000/api/metrics` after three `GET /api/health` and one unknown route:
+**Example metric** returned by `curl http://localhost:4000/api/metrics` after three `GET /api/health` and one unknown route:
 
 ```text
 # HELP http_requests_total Total number of HTTP requests handled by the API.
@@ -2219,7 +2219,7 @@ In Prometheus/Grafana the useful queries are `rate(http_requests_total[5m])`, `r
 
 ---
 
-### 223. Configurer Prometheus pour récupérer les métriques de l'API
+### 223. Configure Prometheus to scrape the API metrics
 
 **Objective:** Configure **Prometheus** (`prometheus-31.3.1` in `monitoring`) with a dedicated 15s scrape job for the Express API pods (`GET /api/metrics` on port `4000`) and keep the local deployment manifests synchronized with the `prometheus.io/*` annotations.
 
@@ -2248,7 +2248,7 @@ kubectl exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
 
 ---
 
-### 224. Afficher dans Grafana les requêtes HTTP, le taux d'erreurs et la latence de l'API
+### 224. Display the API's HTTP requests, error rate and latency in Grafana
 
 **Objective:** Build and import a Grafana dashboard visualizing **HTTP request rate**, **HTTP error rate (4xx/5xx)**, **API latency quantiles (`p50`, `p95`, `p99`)**, and **per-Pod traffic distribution**.
 
@@ -2295,7 +2295,7 @@ Prometheus returned to `2/2 Running`, and a fresh check showed all 5 API targets
 
 ---
 
-### 225. Supprimer manuellement un Pod API et observer sa recréation et son impact dans le monitoring
+### 225. Manually delete an API Pod and observe its recreation and its impact in monitoring
 
 **Objective:** Manually delete one running API Pod in `devsecops-portfolio` under continuous HTTP load, verify Kubernetes ReplicaSet self-healing, and observe the impact on Prometheus targets and Grafana graphs.
 
@@ -2326,9 +2326,9 @@ Observed transition while streaming continuous HTTPS requests to `https://portfo
 
 ---
 
-## XLV.  OpenTelemetry et traces distribuées
+## XLV.  OpenTelemetry and distributed tracing
 
-### 226. Instrumentez l'API Express avec OpenTelemetry
+### 226. Instrument the Express API with OpenTelemetry
 
 **Objective:** produce distributed traces for the Express API and export them through the in-cluster OTel Collector to Jaeger.
 
@@ -2367,7 +2367,7 @@ During verification the GitOps overlays still pinned `96d11c8…`, whose image C
 
 ---
 
-### 227. Instrumentez le frontend Next.js avec OpenTelemetry
+### 227. Instrument the Next.js frontend with OpenTelemetry
 
 **Objective:** instrument the Next.js frontend automatically and correlate frontend traces with the API in the same Jaeger backend.
 
@@ -2405,7 +2405,7 @@ Sampled traces contained frontend spans such as `LoadComponents.loadComponents`,
 
 ---
 
-### 228. Ajoutez un correlation ID transmis du frontend Next.js à l'API Express et présent dans les logs
+### 228. Add a correlation ID passed from the Next.js frontend to the Express API and present in the logs
 
 **Objective:** attach one `X-Correlation-ID` value to every frontend → API call so a request can be followed from the Next.js application into Express logs and error logs.
 
@@ -2467,7 +2467,7 @@ No image was built or pushed locally as part of this task; CI builds the image f
 
 ---
 
-### 229. Installez Grafana Tempo pour collecter les traces distribuées
+### 229. Install Grafana Tempo to collect distributed traces
 
 **Objective:** add Grafana Tempo as a tracing backend so spans emitted by the Next.js frontend and the Express API are collected, retained and searchable from Grafana. Jaeger stays in place; the OTel Collector now fans traces out to both backends.
 
@@ -2556,7 +2556,7 @@ Tempo also returns the full trace by ID (`GET /api/traces/<traceID>`) with `serv
 
 ---
 
-### 230. Visualiser dans Grafana une requête complète : Next.js -> Express -> PostgreSQL / Floci
+### 230. Visualize a complete request in Grafana: Next.js -> Express -> PostgreSQL / Floci
 
 **Objective:** capture one end-to-end distributed trace in Grafana Tempo that shows the frontend (`devsecops-portfolio-frontend`) calling the API (`devsecops-portfolio-api`) and the API performing its PostgreSQL persistence work and Floci SQS publish.
 
@@ -2614,7 +2614,7 @@ No image was built or pushed locally for this task.
 
 ---
 
-### 231. Installez Loki
+### 231. Install Loki
 
 **Objective:** centralize logs by installing Grafana Loki as the log aggregation backend in the `observability` namespace (alongside Jaeger, the OTel Collector and Tempo).
 
@@ -2659,7 +2659,7 @@ sleep 4; curl -s http://127.0.0.1:13100/ready; kill $PF
 
 ---
 
-### 232. Centralisez les logs du frontend et de l'API
+### 232. Centralize the frontend and API logs
 
 **Objective:** ship frontend and API pod logs to Loki so they can be queried centrally in Grafana (LogQL) instead of per-pod `kubectl logs`.
 
@@ -2800,9 +2800,9 @@ Tempo trace `c39873338dabb153728396d940fd1d2a` (`devsecops-portfolio-api`, `POST
 
 ---
 
-## XLV. SLI, SLO et alerting
+## XLV. SLI, SLO and alerting
 
-### 234. Définir un SLI de disponibilité de l'API
+### 234. Define an availability SLI for the API
 
 **Objective:** define a clear, measurable **Service Level Indicator (SLI)** for the availability of the `devsecops-portfolio` API using the Prometheus metrics already collected by `job="devsecops-portfolio-api"`.
 
@@ -2844,7 +2844,7 @@ kubectl --request-timeout=15s exec -n monitoring deploy/prometheus-server -c pro
 
 ---
 
-### 235. Définir un SLO et expliquer la différence entre SLI, SLO et SLA
+### 235. Define an SLO and explain the difference between SLI, SLO and SLA
 
 #### 1. SLO Definition (`devsecops-portfolio` API)
 
@@ -2884,7 +2884,7 @@ In short: **SLI** measures *what is happening*, **SLO** defines *what we aim to 
 
 ---
 
-### 236. Créer une alerte Prometheus lorsque le SLO n'est plus respecté
+### 236. Create a Prometheus alert when the SLO is no longer met
 
 **Objective:** add Prometheus alerting rules in `k8s/prometheus-values.yaml` (and load them live into `ConfigMap/prometheus-server` in namespace `monitoring`) that fire when the API availability SLI drops below the **99% SLO**.
 
@@ -2968,7 +2968,7 @@ kubectl exec -n monitoring deploy/prometheus-server -c prometheus-server -- \
 
 ---
 
-### 237. Rédiger un runbook associé à l'alerte SLO
+### 237. Write a runbook for the SLO alert
 
 **Objective:** provide a step-by-step operational runbook for `ApiAvailabilitySLOBreached` / `ApiAvailabilitySLOBurnWarning` and link it directly from the Prometheus alert `runbook_url` annotation.
 
@@ -2987,9 +2987,9 @@ annotations:
 
 ---
 
-## XLVI. DAST et tests de performance
+## XLVI. DAST and performance testing
 
-### 238. Ajouter OWASP ZAP au pipeline pour effectuer un scan DAST (DEV / STAGING)
+### 238. Add OWASP ZAP to the pipeline to run a DAST scan (DEV / STAGING)
 
 **Objective:** integrate **OWASP ZAP** (`ghcr.io/zaproxy/zaproxy:stable`, `zap-baseline.py`) into the CI/CD pipelines to perform automated Dynamic Application Security Testing (**DAST**) against the deployed application and archive the generated HTML/JSON/Markdown reports.
 
@@ -3028,7 +3028,7 @@ Added stage **`DAST Scan (OWASP ZAP)`** after `Update GitOps Repo`:
 
 ---
 
-### 239. Corriger les alertes détectées par OWASP ZAP (rapport avant / après)
+### 239. Fix the alerts detected by OWASP ZAP (before / after report)
 
 **Objective:** remediate security header alerts reported by the GitHub Actions **OWASP ZAP Baseline** scan ([`owasp-zap-dast-report-16e3a7d1500551a183ffe5a2a9e83f4d7df65ed0/zap-report.md`](owasp-zap-dast-report-16e3a7d1500551a183ffe5a2a9e83f4d7df65ed0/zap-report.md)) and verify the fix with a new scan.
 
@@ -3097,7 +3097,7 @@ All **8** original missing-header / `X-Powered-By` alerts (**2 Medium** + **6 Lo
 
 ---
 
-### 240. Installer k6 et créer un test de charge simple pour l'API
+### 240. Install k6 and create a simple load test for the API
 
 **Objective:** install **k6** (`v2.4.0`), write a reproducible load test covering the main read endpoints of the API (`/api/health`, `/api/projects`, `/api/skills`), and validate error rate and latency thresholds against `https://staging.portfolio.local`.
 
@@ -3138,7 +3138,7 @@ k6 run k6/api-load-test.js
 
 ---
 
-### 241. Exécuter automatiquement le test k6 sur STAGING avant toute promotion vers PRODUCTION
+### 241. Automatically run the k6 test on STAGING before any promotion to PRODUCTION
 
 **Objective:** enforce an automated **k6** performance and reliability gate against **STAGING** before any promotion to **PRODUCTION** in both CI/CD pipelines.
 
@@ -3166,7 +3166,7 @@ Added sequential job **`k6-load-test`** (`needs: dast-zap`, `runs-on: ubuntu-24.
 
 ---
 
-### 242. Définir un seuil de performance provoquant l'échec du pipeline
+### 242. Define a performance threshold that makes the pipeline fail
 
 **Objective:** verify that crossing a **k6** performance threshold exits with a non-zero status code (`99`) and blocks the CI/CD pipeline before promotion to **PRODUCTION**.
 
