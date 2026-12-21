@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  labels:
+    app: api
+    project: devsecops-portfolio
+data:
+  NODE_ENV: "production"
+  API_PORT: "4000"

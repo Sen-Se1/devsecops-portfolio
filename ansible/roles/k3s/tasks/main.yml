@@ -1,0 +1,93 @@
+---
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check if K3s is already installed
+  ansible.builtin.stat:
+    path: "{{ k3s_bin_path }}"
+  register: k3s_binary
+
+- name: Download the K3s install script
+  ansible.builtin.get_url:
+    url: "{{ k3s_install_script_url }}"
+    dest: /tmp/k3s-install.sh
+    mode: "0700"
+    force: true
+  when: not k3s_binary.stat.exists
+
+- name: Install K3s via the official script
+  ansible.builtin.command:
+    argv:
+      - /tmp/k3s-install.sh
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"
+    INSTALL_K3S_EXEC: "{{ k3s_install_flags }}"
+  when: not k3s_binary.stat.exists
+  changed_when: true
+  notify:
+    - Enable k3s
+
+- name: Ensure K3s service is enabled and running
+  ansible.builtin.systemd:
+    name: "{{ k3s_service_name }}"
+    enabled: true
+    state: started
+
+- name: Fix kubeconfig file permissions (readable by all users)
+  ansible.builtin.file:
+    path: "{{ k3s_kubeconfig_path }}"
+    mode: "0644"
+
+- name: Wait for K3s node to become Ready
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/kubectl
+      - get
+      - nodes
+      - --no-headers
+  register: k3s_nodes
+  retries: "{{ (k3s_ready_timeout / 5) | int }}"
+  delay: 5
+  until: "'Ready' in k3s_nodes.stdout"
+  when: k3s_wait_for_ready
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig_path }}"
+
+- name: Create .kube directory for the remote user
+  ansible.builtin.file:
+    path: "/home/{{ ansible_user }}/.kube"
+    state: directory
+    mode: "0700"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+
+- name: Copy kubeconfig to remote user home
+  ansible.builtin.copy:
+    src: "{{ k3s_kubeconfig_path }}"
+    dest: "/home/{{ ansible_user }}/.kube/config"
+    remote_src: true
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0600"
+
+- name: Verify cluster is reachable
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/kubectl
+      - get
+      - nodes
+  register: k3s_node_status
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig_path }}"
+
+- name: Display cluster node status
+  ansible.builtin.debug:
+    msg: "{{ k3s_node_status.stdout_lines }}"

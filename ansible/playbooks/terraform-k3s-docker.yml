@@ -1,0 +1,127 @@
+---
+- name: Configure Terraform-provisioned server node
+  hosts: terraform_servers
+  gather_facts: false
+  vars_files:
+    - ../group_vars/terraform_vars.yml
+
+  tasks:
+    - name: Bootstrap Python3 on minimal Ubuntu node
+      ansible.builtin.raw: test -e /usr/bin/python3 || (apt-get update && apt-get install -y python3)
+      changed_when: false
+
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Update apt cache and install baseline packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - jq
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create DevSecOps configuration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /etc/devsecops
+        - /opt/devsecops
+
+    - name: Write Terraform infrastructure environment file
+      ansible.builtin.copy:
+        dest: /etc/devsecops/infra.env
+        mode: "0644"
+        content: |
+          PROJECT_NAME={{ project_name }}
+          ENVIRONMENT={{ target_environment }}
+          FLOCI_ENDPOINT={{ floci_endpoint }}
+          S3_BUCKET={{ s3_bucket_name }}
+          SQS_QUEUE_URL={{ sqs_queue_url }}
+          DYNAMODB_TABLE={{ dynamodb_table_name }}
+          DOCKER_NETWORK={{ docker_network_name }}
+
+    - name: Write K3s workload deployment manifest for the application
+      ansible.builtin.copy:
+        dest: /opt/devsecops/k3s-portfolio.yaml
+        mode: "0644"
+        content: |
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: devsecops-portfolio
+            labels:
+              app: devsecops-portfolio
+              managed-by: terraform-ansible
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: devsecops-portfolio
+            template:
+              metadata:
+                labels:
+                  app: devsecops-portfolio
+              spec:
+                containers:
+                  - name: portfolio-web
+                    image: nginx:1.27-alpine
+                    ports:
+                      - containerPort: 80
+
+    - name: Verify configured server baseline and manifest
+      ansible.builtin.command:
+        argv:
+          - bash
+          - -c
+          - "jq --version && test -f /etc/devsecops/infra.env && test -f /opt/devsecops/k3s-portfolio.yaml && cat /etc/devsecops/infra.env"
+      register: server_check
+      changed_when: false
+
+    - name: Show configured server details
+      ansible.builtin.debug:
+        var: server_check.stdout_lines
+
+- name: Deploy Docker workload on Terraform network
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../group_vars/terraform_vars.yml
+
+  tasks:
+    - name: Start NGINX service container connected to Terraform network
+      community.docker.docker_container:
+        name: devsecops-auto-web
+        image: nginx:1.27-alpine
+        state: started
+        restart_policy: unless-stopped
+        networks:
+          - name: "{{ docker_network_name }}"
+        published_ports:
+          - "18080:80"
+        labels:
+          managed_by: "Ansible"
+          provisioned_after: "Terraform"
+
+    - name: Verify HTTP 200 health check on deployed container
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:18080"
+        method: GET
+        status_code: 200
+      register: web_health
+      retries: 5
+      delay: 2
+      until: web_health.status == 200
+
+    - name: Output end-to-end automation summary
+      ansible.builtin.debug:
+        msg:
+          - "Server configured by Ansible: {{ server_container_name }} (network={{ docker_network_name }})"
+          - "Floci resources linked: S3={{ s3_bucket_name }}, DynamoDB={{ dynamodb_table_name }}"
+          - "Docker workload health HTTP {{ web_health.status }} on http://127.0.0.1:18080"
+

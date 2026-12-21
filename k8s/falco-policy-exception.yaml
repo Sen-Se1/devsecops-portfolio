@@ -1,0 +1,19 @@
+apiVersion: kyverno.io/v2
+kind: PolicyException
+metadata:
+  name: falco-run-as-root
+  namespace: falco
+  labels:
+    project: devsecops-portfolio
+spec:
+  exceptions:
+    - policyName: require-run-as-non-root
+      ruleNames:
+        - check-run-as-non-root
+  match:
+    any:
+      - resources:
+          namespaces:
+            - falco
+          kinds:
+            - Pod

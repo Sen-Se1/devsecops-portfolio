@@ -1,0 +1,112 @@
+{
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "editorMode": "code",
+          "expr": "sum by (route, status) (increase(http_requests_total{job=\"devsecops-portfolio-api\", route=\"/api/contact\", status=\"201\"}[2h]))",
+          "legendFormat": "{{route}} status={{status}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "1) Metric (Prometheus) - POST /api/contact 201 (incident signal)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 7
+      },
+      "id": 2,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "editorMode": "code",
+          "expr": "{app=\"api\", namespace=\"devsecops-portfolio\"} |= \"incident-233-1797771388\"",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "2) Log (Loki) - same incident by correlationId (log contains traceId)",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 13,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "id": 3,
+      "options": {},
+      "targets": [
+        {
+          "query": "b451caa07db58b7d4d01ee7b562c642d",
+          "queryType": "traceId",
+          "refId": "A"
+        }
+      ],
+      "title": "3) Trace (Tempo) - same incident trace (API + Floci SQS spans)",
+      "type": "traces"
+    }
+  ],
+  "refresh": "",
+  "schemaVersion": 39,
+  "tags": [
+    "devsecops-portfolio",
+    "correlation",
+    "task-233"
+  ],
+  "time": {
+    "from": "now-2h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Incident Correlation - Metrics / Logs / Traces",
+  "uid": "incident-correlation-233",
+  "version": 7
+}

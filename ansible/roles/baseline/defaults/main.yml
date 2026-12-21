@@ -1,0 +1,9 @@
+---
+baseline_packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - git
+  - htop
+
+baseline_ssh_harden: true

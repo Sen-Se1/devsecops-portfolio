@@ -1,0 +1,9 @@
+# False positives: Docker image SHA tags / demo sealed-secret values in docs/manifests.
+228289b4b9042eaa7cda5f663956a70d9150fdf0:README.md:generic-api-key:1043
+228289b4b9042eaa7cda5f663956a70d9150fdf0:README.md:generic-api-key:1055
+228289b4b9042eaa7cda5f663956a70d9150fdf0:README.md:generic-api-key:1056
+228289b4b9042eaa7cda5f663956a70d9150fdf0:README.md:generic-api-key:1097
+ee00c91b25a90f39f61c3b9e3e9297b90689f461:base/api-deployment.yaml:generic-api-key:31
+f031787404fac9cc84b755ec34658b6f2b6b8f56:k8s/sealed-secret-demo.yaml:generic-api-key:9
+66a5e708900f9cdbbaebaf6df1abbe9386956efb:k8s/sealed-secret-demo.yaml:generic-api-key:9
+66a5e708900f9cdbbaebaf6df1abbe9386956efb:README.md:generic-api-key:3829
