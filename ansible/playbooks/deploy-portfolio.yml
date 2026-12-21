@@ -1,0 +1,7 @@
+---
+- name: Deploy DevSecOps Portfolio with Docker Compose
+  hosts: portfolio_servers
+  become: true
+  gather_facts: true
+  roles:
+    - role: deploy_portfolio

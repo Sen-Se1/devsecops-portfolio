@@ -1,0 +1,7 @@
+The DevSecOps Portfolio chart was deployed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+Frontend: http{{ if .Values.ingress.enabled }}s{{ end }}://{{ .Values.ingress.host }}/
+API:      http{{ if .Values.ingress.enabled }}s{{ end }}://{{ .Values.ingress.host }}/api/health
+
+Check the pods with:
+  kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}

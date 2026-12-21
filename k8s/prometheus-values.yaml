@@ -1,0 +1,135 @@
+server:
+  retention: "7d"
+  global:
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    evaluation_interval: 15s
+  persistentVolume:
+    enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+extraScrapeConfigs: |
+  - job_name: 'devsecops-portfolio-api'
+    scrape_interval: 15s
+    metrics_path: /api/metrics
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - devsecops-portfolio
+            - portfolio-dev
+            - portfolio-staging
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        action: keep
+        regex: api
+      - source_labels: [__meta_kubernetes_pod_phase]
+        action: drop
+        regex: Pending|Succeeded|Failed|Completed
+      - source_labels: [__meta_kubernetes_pod_ip]
+        action: replace
+        target_label: __address__
+        replacement: $1:4000
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        action: replace
+        target_label: node
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+
+configmapReload:
+  prometheus:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+
+alertmanager:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
+
+kube-state-metrics:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: devsecops-portfolio-api-slo
+        interval: 15s
+        rules:
+          - alert: ApiAvailabilitySLOBreached
+            expr: |
+              (
+                (
+                  sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api", status!~"5.."}[5m]))
+                  or on(namespace) (0 * sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])))
+                )
+                /
+                clamp_min(sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])), 1e-9)
+                * 100
+              ) < 99
+              and
+              sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0
+            for: 2m
+            labels:
+              severity: critical
+              slo: availability
+              service: devsecops-portfolio-api
+            annotations:
+              summary: "API availability SLO breached (< 99%) in {{ $labels.namespace }}"
+              description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}%, below the 99% SLO target in namespace {{ $labels.namespace }}."
+              runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
+
+          - alert: ApiAvailabilitySLOBurnWarning
+            expr: |
+              (
+                (
+                  sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api", status!~"5.."}[5m]))
+                  or on(namespace) (0 * sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])))
+                )
+                /
+                clamp_min(sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])), 1e-9)
+                * 100
+              ) < 99.5
+              and
+              sum by (namespace) (rate(http_requests_total{job="devsecops-portfolio-api"}[5m])) > 0
+            for: 1m
+            labels:
+              severity: warning
+              slo: availability
+              service: devsecops-portfolio-api
+            annotations:
+              summary: "API availability error budget burning fast (< 99.5%) in {{ $labels.namespace }}"
+              description: "API availability over the last 5m is {{ $value | printf \"%.2f\" }}% in namespace {{ $labels.namespace }} (warning threshold: 99.5%, SLO: 99%)."
+              runbook_url: "https://github.com/Sen-Se1/devsecops-portfolio/blob/Activite-8/runbooks/api-availability-slo.md"
