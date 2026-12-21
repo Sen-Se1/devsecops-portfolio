@@ -1,0 +1,5 @@
+config:
+  devsecops-portfolio-pulumi:awsRegion: us-east-1
+  devsecops-portfolio-pulumi:flociEndpoint: http://localhost:4566
+  devsecops-portfolio-pulumi:bucketName: devsecops-portfolio-pulumi-bucket
+encryptionsalt: v1:TkfOAIMn8B4=:v1:K3xeCiN0oGm/9UY9:jAGtJgyF6OkvIbh+m+jppBg7praPeA==

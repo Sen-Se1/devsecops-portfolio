@@ -1,0 +1,18 @@
+---
+galaxy_info:
+  role_name: docker
+  author: sense1
+  description: Install Docker Engine from the official repository on Ubuntu
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+dependencies:
+  - role: packages
+    vars:
+      packages_list:
+        - ca-certificates
+        - curl
