@@ -1,0 +1,88 @@
+image:
+  repository: quay.io/keycloak/keycloak
+  tag: "26.3.3"
+
+## Production mode off — use start-dev for single-node local deployment
+command:
+  - "/opt/keycloak/bin/kc.sh"
+  - "start-dev"
+
+## Replica count
+replicas: 1
+
+## Admin credentials via environment variables sourced from Secret
+extraEnv: |
+  - name: KEYCLOAK_ADMIN
+    value: admin
+  - name: KEYCLOAK_ADMIN_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: keycloak-admin-secret
+        key: admin-password
+  - name: KC_PROXY
+    value: edge
+  - name: KC_HOSTNAME_STRICT
+    value: "false"
+  - name: KC_HOSTNAME_STRICT_HTTPS
+    value: "false"
+  - name: KC_HTTP_ENABLED
+    value: "true"
+
+## Database – points to our standalone PostgreSQL StatefulSet
+database:
+  vendor: postgres
+  hostname: keycloak-postgres.keycloak.svc.cluster.local
+  port: 5432
+  database: keycloak
+  username: keycloak
+  existingSecret: keycloak-admin-secret
+  existingSecretKey: postgres-password
+
+## Pod security context (Kyverno: runAsNonRoot)
+podSecurityContext:
+  fsGroup: 1000
+
+## Container security context
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+## Explicit resource requests/limits (required by Kyverno)
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+## Service
+service:
+  type: ClusterIP
+  httpPort: 8080
+
+## Ingress – keycloak.portfolio.local, TLS via cert-manager portfolio-ca-issuer
+ingress:
+  enabled: true
+  ingressClassName: traefik
+  servicePort: http
+  annotations:
+    cert-manager.io/cluster-issuer: portfolio-ca-issuer
+  rules:
+    - host: keycloak.portfolio.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - hosts:
+        - keycloak.portfolio.local
+      secretName: keycloak-tls-secret
+
+## Disable default affinity to allow single-node scheduling
+affinity: ""

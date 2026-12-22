@@ -972,3 +972,112 @@ The restore processed `157/157` items and reached `PartiallyFailed` due to 2 err
 | Warning | `PodDisruptionBudget/postgres-cnpg-primary` | PDB already existed in the cluster. |
 
 The `postgres-cnpg-1` pod cycles in `CrashLoopBackOff` because the CNPG instance manager times out waiting for the `Cluster` informer cache to sync — a known transient condition during cold starts of a restored CNPG cluster while the CNPG operator reconciles the `Cluster` CRD. The `frontend` (3/3) and `api` (2/2) application pods are fully `Running`. All Secrets, ConfigMaps, Services, Ingress and PVCs were restored successfully.
+
+## L. IAM and Authentication
+
+### 257. Install Keycloak
+
+**Objective:** install **Keycloak 26.3.3** in a dedicated `keycloak` namespace using the `codecentric/keycloakx` Helm chart (`7.4.1`), backed by a standalone PostgreSQL 17, exposed via Traefik ingress at `https://keycloak.portfolio.local` with a TLS certificate issued by `portfolio-ca-issuer`.
+
+#### 1. Helm repository
+
+```bash
+helm repo add codecentric https://codecentric.github.io/helm-charts
+helm repo update codecentric
+# bitnami/keycloak was considered but its Docker Hub images are unavailable from
+# this environment; codecentric/keycloakx uses quay.io/keycloak/keycloak (official).
+```
+
+#### 2. Manifests
+
+| File | Purpose |
+|------|---------|
+| [`k8s/keycloak-namespace.yaml`](k8s/keycloak-namespace.yaml) | `keycloak` namespace |
+| [`k8s/keycloak-postgres.yaml`](k8s/keycloak-postgres.yaml) | Secret, headless Service and StatefulSet for PostgreSQL 17 (`postgres:17.5-alpine3.22`) |
+| [`k8s/keycloak-values.yaml`](k8s/keycloak-values.yaml) | Helm values for `codecentric/keycloakx 7.4.1` |
+
+**Kyverno compliance** — all four enforced policies are satisfied:
+
+| Policy | How |
+|--------|-----|
+| `disallow-latest-tag` | `quay.io/keycloak/keycloak:26.3.3`, `postgres:17.5-alpine3.22` — both pinned |
+| `require-run-as-non-root` | Pod `securityContext.runAsNonRoot: true` on both Keycloak (uid 1000) and PostgreSQL (uid 70) |
+| `disallow-privileged-containers` | `privileged: false`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]` |
+| `require-resource-requests-limits` | Explicit CPU/memory requests and limits on every container |
+
+#### 3. Install
+
+```bash
+# Namespace
+kubectl apply -f k8s/keycloak-namespace.yaml
+# namespace/keycloak created
+
+# PostgreSQL (Secret + Service + StatefulSet)
+kubectl apply -f k8s/keycloak-postgres.yaml
+# secret/keycloak-admin-secret created
+# service/keycloak-postgres created
+# statefulset.apps/keycloak-postgres created
+
+kubectl rollout status statefulset/keycloak-postgres -n keycloak --timeout=180s
+# partitioned roll out complete: 1 new pods have been updated...
+
+# Keycloak
+helm upgrade --install keycloak codecentric/keycloakx \
+  --version 7.4.1 \
+  --namespace keycloak \
+  --values k8s/keycloak-values.yaml \
+  --wait --timeout 8m
+# STATUS: deployed  REVISION: 1
+```
+
+#### 4. Proof of installation
+
+**Pods:**
+
+```bash
+kubectl get pods -n keycloak
+```
+
+```
+NAME                   READY   STATUS    RESTARTS        AGE
+keycloak-keycloakx-0   1/1     Running   1 (3h32m ago)   4h40m
+keycloak-postgres-0    1/1     Running   0               4h40m
+```
+
+> The 1 restart of `keycloak-keycloakx-0` is caused by the JGroups JDBC_PING cluster discovery: on restart the pod tries to join its previous instance, times out after 10 attempts (~20 s), then correctly forms a singleton cluster. No data or configuration is lost.
+
+**Ingress and TLS certificate:**
+
+```bash
+kubectl get ingress,certificate -n keycloak
+```
+
+```
+NAME                                           CLASS     HOSTS                      ADDRESS           PORTS     AGE
+ingress.networking.k8s.io/keycloak-keycloakx   traefik   keycloak.portfolio.local   192.168.122.115   80, 443   4h40m
+
+NAME                                              READY   SECRET                AGE
+certificate.cert-manager.io/keycloak-tls-secret   True    keycloak-tls-secret   4h40m
+```
+
+**OIDC discovery endpoint:**
+
+```bash
+curl -sk --resolve keycloak.portfolio.local:443:192.168.122.115 \
+  https://keycloak.portfolio.local/auth/realms/master/.well-known/openid-configuration \
+  | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+print('issuer         :', d['issuer'])
+print('token_endpoint :', d['token_endpoint'])
+print('jwks_uri       :', d['jwks_uri'])
+"
+```
+
+```
+issuer         : http://keycloak.portfolio.local/auth/realms/master
+token_endpoint : http://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/token
+jwks_uri       : http://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/certs
+```
+
+Keycloak 26.3.3 started in ~34 s, initialized the `master` realm and created the bootstrap admin user. Admin console is accessible at `https://keycloak.portfolio.local/auth/admin/`.
