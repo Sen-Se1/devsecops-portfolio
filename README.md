@@ -267,3 +267,94 @@ curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/health
 ```
 
 At any paused step, `/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio abort api` immediately sets the canary weight back to `0` and removes the canary pods (full rollback to the stable version).
+
+### 246. Configure a staged traffic progression (10% → 25% → 50% → 100%)
+
+**Objective:** replace the Canary steps of `Rollout/api` with a finer four-stage traffic ramp managed by the Traefik weighted `TraefikService`, with pauses to inspect each stage before promoting.
+
+#### 1. Updated Canary steps ([`k8s/argo-rollouts-api-canary.yaml`](k8s/argo-rollouts-api-canary.yaml))
+
+```yaml
+strategy:
+  canary:
+    stableService: api-stable
+    canaryService: api-canary
+    trafficRouting:
+      traefik:
+        weightedTraefikServiceName: api-canary
+    steps:
+      - setWeight: 10
+      - pause: {duration: 30s}
+      - setWeight: 25
+      - pause: {duration: 30s}
+      - setWeight: 50
+      - pause: {}
+      - setWeight: 100
+```
+
+```bash
+kubectl apply -f k8s/argo-rollouts-api-canary.yaml
+kubectl -n devsecops-portfolio get rollout api -o jsonpath='{.spec.strategy.canary.steps}'
+# [{"setWeight":10},{"pause":{"duration":"30s"}},{"setWeight":25},{"pause":{"duration":"30s"}},{"setWeight":50},{"pause":{}},{"setWeight":100}]
+
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio status api
+# Healthy
+```
+
+#### 2. Observed staged progression
+
+Triggered with an image change from `d0c7374c…` (stable) to `7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858` (canary):
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio set image api \
+  api=sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858
+```
+
+| Step | `SetWeight` / `ActualWeight` | `TraefikService` weights (`api-stable` / `api-canary`) | Pause | Rollout status |
+| :---: | :---: | :---: | :--- | :--- |
+| `1/7` | `10` / `10` | `90` / `10` | `30s` | `∥ Paused (CanaryPauseStep)` |
+| `3/7` | `25` / `25` | `75` / `25` | `30s` | `∥ Paused (CanaryPauseStep)` |
+| `5/7` | `50` / `50` | `50` / `50` | manual | `∥ Paused (CanaryPauseStep)` |
+| `7/7` | `100` / `100` | `100` / `0` | — | `✔ Healthy` |
+
+Verification commands and captured output at each stage:
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Step: 1/7   SetWeight: 10   ActualWeight: 10   Status: ॥ Paused
+# Step: 3/7   SetWeight: 25   ActualWeight: 25   Status: ॥ Paused
+# Step: 5/7   SetWeight: 50   ActualWeight: 50   Status: ॥ Paused
+# Step: 7/7   SetWeight: 100  ActualWeight: 100  Status: ✔ Healthy
+
+kubectl -n devsecops-portfolio get traefikservice api-canary -o jsonpath='{.spec.weighted.services}'
+# [{"name":"api-stable","port":4000,"weight":90},{"name":"api-canary","port":4000,"weight":10}]
+# [{"name":"api-stable","port":4000,"weight":75},{"name":"api-canary","port":4000,"weight":25}]
+# [{"name":"api-stable","port":4000,"weight":50},{"name":"api-canary","port":4000,"weight":50}]
+# [{"name":"api-stable","port":4000,"weight":100},{"name":"api-canary","port":4000,"weight":0}]
+```
+
+#### 3. Validation & promotion
+
+```bash
+# At the manual 50% pause
+for i in $(seq 1 40); do curl -sk -o /dev/null -w '%{http_code}\n' https://portfolio.local/api/health; done | sort | uniq -c
+#     40 200
+
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio promote api
+# rollout 'api' promoted
+
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Status:          ✔ Healthy
+# Strategy:        Canary
+#   Step:          7/7
+#   SetWeight:     100
+#   ActualWeight:  100
+# Images:          sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858 (stable)
+# Desired: 2   Current: 2   Updated: 2   Ready: 2   Available: 2
+# ├──# revision:3  └──⧉ api-555d57bd49  ✔ Healthy     stable
+# └──# revision:2  └──⧉ api-5cb76c55bd  • ScaledDown
+
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/health
+# {"status":"ok","message":"API is running"}
+# HTTP 200
+```

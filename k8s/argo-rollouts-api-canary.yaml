@@ -96,7 +96,9 @@ spec:
         traefik:
           weightedTraefikServiceName: api-canary
       steps:
-        - setWeight: 20
+        - setWeight: 10
+        - pause: {duration: 30s}
+        - setWeight: 25
         - pause: {duration: 30s}
         - setWeight: 50
         - pause: {}
@@ -123,7 +125,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: sen5e1/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6
+          image: sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858
           imagePullPolicy: Always
           env:
             - name: OTEL_SERVICE_NAME
