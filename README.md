@@ -822,3 +822,21 @@ kill $PF_PID
 # backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01.tar.gz  (926845 bytes)
 # backups/devsecops-portfolio-backup-01/velero-backup.json  (4099 bytes)
 ```
+
+### 255. Deliberately delete the `devsecops-portfolio` namespace
+
+**Objective:** simulate a disaster by deleting the `devsecops-portfolio` namespace after verifying that the Velero backup `devsecops-portfolio-backup-01` is `Completed`.
+
+```bash
+# Confirm backup is ready before deleting
+kubectl -n velero get backup.velero.io devsecops-portfolio-backup-01 -o jsonpath='{.status.phase}{"\n"}'
+# Completed
+
+# Delete the namespace
+kubectl delete namespace devsecops-portfolio --wait=true
+# namespace "devsecops-portfolio" deleted
+
+# Verify it no longer exists
+kubectl get namespace devsecops-portfolio
+# Error from server (NotFound): namespaces "devsecops-portfolio" not found
+```
