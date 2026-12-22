@@ -589,3 +589,52 @@ kubectl get crd | grep postgresql.cnpg.io
 # scheduledbackups.postgresql.cnpg.io                                           Namespaced   v1(storage)                    2026-12-22T15:39:27Z
 # subscriptions.postgresql.cnpg.io                                              Namespaced   v1(storage)                    2026-12-22T15:39:27Z
 ```
+
+### 250. Deploy PostgreSQL with the CloudNativePG Operator
+
+**Objective:** deploy a managed PostgreSQL 16 instance (`postgres-cnpg`) in `devsecops-portfolio` using the CloudNativePG `Cluster` CRD, without disrupting the existing `Deployment/postgres`.
+
+#### 1. Manifest ([`k8s/postgres-cnpg.yaml`](k8s/postgres-cnpg.yaml))
+
+The manifest declares two resources:
+
+- **`NetworkPolicy/allow-postgres-cnpg`**: required because `default-deny-all` blocks egress in `devsecops-portfolio`. It allows CNPG pods to reach the Kubernetes API server (`10.43.0.1:443` and `192.168.122.115:6443`) during `initdb`/reconciliation, peer replication (`5432`/`8000`), and ingress from `cnpg-system:8000` (operator status checks) and `app=api:5432`.
+- **`Cluster/postgres-cnpg`**:
+  - `instances: 1` (sized for the single-node local cluster), pinned image `ghcr.io/cloudnative-pg/postgresql:16.4` (Kyverno-compliant).
+  - `bootstrap.initdb`: initializes the `portfolio` database owned by `portfolio` and generates `secret/postgres-cnpg-app` automatically.
+  - `storage`: `1Gi` on `local-path`.
+  - `resources`: `requests: { cpu: 100m, memory: 256Mi }`, `limits: { cpu: 500m, memory: 512Mi }`.
+
+#### 2. Deployment & verification
+
+```bash
+kubectl apply -f k8s/postgres-cnpg.yaml
+kubectl -n devsecops-portfolio wait --for=condition=Ready cluster/postgres-cnpg --timeout=180s
+# cluster.postgresql.cnpg.io/postgres-cnpg condition met
+
+kubectl -n devsecops-portfolio get cluster postgres-cnpg
+# NAME            AGE     INSTANCES   READY   STATUS                     PRIMARY
+# postgres-cnpg   3m11s   1           1       Cluster in healthy state   postgres-cnpg-1
+
+kubectl -n devsecops-portfolio get pods,svc,pvc,secret -l cnpg.io/cluster=postgres-cnpg
+# NAME                  READY   STATUS    RESTARTS   AGE
+# pod/postgres-cnpg-1   1/1     Running   0          3m42s
+
+# NAME                       TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE
+# service/postgres-cnpg-r    ClusterIP   10.43.18.68    <none>        5432/TCP   3m43s
+# service/postgres-cnpg-ro   ClusterIP   10.43.84.167   <none>        5432/TCP   3m43s
+# service/postgres-cnpg-rw   ClusterIP   10.43.25.1     <none>        5432/TCP   3m43s
+
+# NAME                                    STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+# persistentvolumeclaim/postgres-cnpg-1   Bound    pvc-5beed9ea-8e49-4670-9638-9ed3f6803e1d   1Gi        RWO            local-path     <unset>                 3m42s
+
+# NAME                       TYPE                       DATA   AGE
+# secret/postgres-cnpg-app   kubernetes.io/basic-auth   11     3m43s
+
+kubectl -n devsecops-portfolio exec postgres-cnpg-1 -c postgres -- \
+  psql -U postgres -d portfolio -c "SELECT version(), current_database();"
+#                                                            version                                                           | current_database 
+# -----------------------------------------------------------------------------------------------------------------------------+------------------
+#  PostgreSQL 16.4 (Debian 16.4-1.pgdg110+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 10.2.1-6) 10.2.1 20210110, 64-bit | portfolio
+# (1 row)
+```
