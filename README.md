@@ -540,3 +540,52 @@ A **technical deployment** (deploy) puts new code into production; a **functiona
 | **Blast radius** | All code paths bundled in the deployed revision | Only the specific feature gated by the flag |
 
 In practice, new code is deployed **dark** (flag `off`) during the technical deployment, validated in production, and then **activated** (flag `on`) independently—or rolled back immediately with a single flag flip if an issue appears.
+
+## XLVIII. PostgreSQL Operator
+
+### 249. Install CloudNativePG
+
+**Objective:** install the **CloudNativePG** operator (`v1.31.0`) in the `cnpg-system` namespace to manage PostgreSQL clusters declaratively via Kubernetes CRDs.
+
+#### 1. Installation (official manifest `v1.31.0`)
+
+The upstream manifest already complies with all enforced Kyverno policies (`disallow-latest-tag`, `disallow-privileged-containers`, `require-resource-requests-limits`, `require-run-as-non-root`):
+
+- Image: `ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0`
+- Security context: `runAsNonRoot: true`, `runAsUser: 10001`, `runAsGroup: 10001`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`
+- Resources: `requests: { cpu: 100m, memory: 100Mi }`, `limits: { cpu: 100m, memory: 200Mi }`
+
+Server-side apply is used to avoid the client-side `metadata.annotations: Too long` limit on large CRDs:
+
+```bash
+curl -sL https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.31/releases/cnpg-1.31.0.yaml \
+  -o /tmp/devsecops-portfolio/cnpg-1.31.0.yaml
+
+kubectl apply --server-side --force-conflicts -f /tmp/devsecops-portfolio/cnpg-1.31.0.yaml
+kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=180s
+# deployment "cnpg-controller-manager" successfully rolled out
+```
+
+#### 2. Verification
+
+```bash
+kubectl -n cnpg-system get pods -o wide
+# NAME                                       READY   STATUS    RESTARTS   AGE    IP            NODE     NOMINATED NODE   READINESS GATES
+# cnpg-controller-manager-7ddcbd45c5-wrhfv   1/1     Running   0          100s   10.42.0.183   ubuntu   <none>           <none>
+
+kubectl -n cnpg-system get deploy cnpg-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+# ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
+
+kubectl get crd | grep postgresql.cnpg.io
+# backups.postgresql.cnpg.io                                                    Namespaced   v1(storage)                    2026-12-22T15:39:26Z
+# clusterimagecatalogs.postgresql.cnpg.io                                       Cluster      v1(storage)                    2026-12-22T15:39:26Z
+# clusters.postgresql.cnpg.io                                                   Namespaced   v1(storage)                    2026-12-22T15:39:26Z
+# databaseroles.postgresql.cnpg.io                                              Namespaced   v1(storage)                    2026-12-22T15:39:26Z
+# databases.postgresql.cnpg.io                                                  Namespaced   v1(storage)                    2026-12-22T15:39:26Z
+# failoverquorums.postgresql.cnpg.io                                            Namespaced   v1(storage)                    2026-12-22T15:39:26Z
+# imagecatalogs.postgresql.cnpg.io                                              Namespaced   v1(storage)                    2026-12-22T15:39:26Z
+# poolers.postgresql.cnpg.io                                                    Namespaced   v1(storage)                    2026-12-22T15:39:27Z
+# publications.postgresql.cnpg.io                                               Namespaced   v1(storage)                    2026-12-22T15:39:27Z
+# scheduledbackups.postgresql.cnpg.io                                           Namespaced   v1(storage)                    2026-12-22T15:39:27Z
+# subscriptions.postgresql.cnpg.io                                              Namespaced   v1(storage)                    2026-12-22T15:39:27Z
+```
