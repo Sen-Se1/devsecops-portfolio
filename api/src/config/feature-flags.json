@@ -1,0 +1,19 @@
+{
+  "featured-projects-banner": {
+    "variants": {
+      "on": true,
+      "off": false
+    },
+    "defaultVariant": "off",
+    "disabled": false
+  },
+  "show-projects-count": {
+    "variants": {
+      "on": true,
+      "off": false
+    },
+    "defaultVariant": "off",
+    "disabled": false
+  }
+}
+

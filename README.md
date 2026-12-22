@@ -478,3 +478,65 @@ The canary weight was reset to `0` automatically, the canary ReplicaSet was scal
 ![Automatic rollback after Prometheus error-rate analysis failed](images/101-argo-rollouts-prometheus-auto-rollback.png)
 
 After a rollback, clear the `Degraded` status with `/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio undo api` (`Rollout Healthy`, stable `7ff96b9a…`, 2/2 ready).
+
+### 248. Add a Feature Flag with OpenFeature (activation without redeployment)
+
+**Objective:** integrate **OpenFeature** (`@openfeature/server-sdk`) into the Express API so a feature can be enabled or disabled at runtime without rebuilding an image, restarting pods, or redeploying the application.
+
+#### 1. OpenFeature implementation
+
+- **Dependency:** `@openfeature/server-sdk` installed in [`api/package.json`](api/package.json).
+- **Provider:** [`api/src/config/featureFlags.js`](api/src/config/featureFlags.js) defines `FileFeatureFlagProvider`, an OpenFeature provider wrapping `InMemoryProvider` and backed by a JSON file (`FEATURE_FLAGS_FILE`, defaulting to [`api/src/config/feature-flags.json`](api/src/config/feature-flags.json)). On evaluation, it reloads the file automatically whenever `mtimeMs` changes, and fails safe to each call's default value if the file is missing or unreadable.
+- **Default flags** (`featured-projects-banner` and `show-projects-count`): both start **disabled** (`defaultVariant: "off"`).
+- **Routes:** [`api/src/routes/featureFlagRoutes.js`](api/src/routes/featureFlagRoutes.js) exposes:
+  - `GET /api/features` — returns the evaluated boolean values for all configured flags.
+  - `GET /api/features/announcement` — returns `404` while `featured-projects-banner` is `false`, and `200` with the announcement payload once enabled (including `projectsCount` when `show-projects-count` is `true`).
+
+#### 2. Kubernetes configuration without redeployment
+
+[`k8s/feature-flags-configmap.yaml`](k8s/feature-flags-configmap.yaml) declares the `api-feature-flags` `ConfigMap`, mounted as a read-only directory at `/etc/feature-flags` (no `subPath`) in [`k8s/argo-rollouts-api-canary.yaml`](k8s/argo-rollouts-api-canary.yaml) with `FEATURE_FLAGS_FILE=/etc/feature-flags/flags.json`. Because it is mounted as a directory rather than a `subPath`, kubelet updates the symlinked `flags.json` automatically when the ConfigMap changes — no pod restart or rollout required.
+
+```bash
+kubectl apply -f k8s/feature-flags-configmap.yaml
+kubectl apply -f k8s/argo-rollouts-api-canary.yaml
+
+# Before activation: feature is off
+curl -sk https://portfolio.local/api/features
+# {"features":{"featured-projects-banner":false,"show-projects-count":false}}
+curl -sk -o /dev/null -w 'HTTP %{http_code}\n' https://portfolio.local/api/features/announcement
+# HTTP 404
+
+# Enable featured-projects-banner dynamically (no image rebuild, no rollout)
+kubectl -n devsecops-portfolio patch configmap api-feature-flags --type merge -p '{
+  "data": {
+    "flags.json": "{\"featured-projects-banner\":{\"variants\":{\"on\":true,\"off\":false},\"defaultVariant\":\"on\",\"disabled\":false},\"show-projects-count\":{\"variants\":{\"on\":true,\"off\":false},\"defaultVariant\":\"off\",\"disabled\":false}}"
+  }
+}'
+
+# After kubelet syncs the volume (~30–60s): feature is active on the running pods
+curl -sk https://portfolio.local/api/features/announcement
+# {"enabled":true,"banner":"New DevSecOps projects are now highlighted in the portfolio!"}
+```
+
+#### 3. Verification (unit tests)
+
+[`api/tests/featureFlags.test.js`](api/tests/featureFlags.test.js) verifies default `off` behavior (`404`), dynamic hot-reload activation of both flags without restarting the Express app (`200` + `projectsCount`), and fail-safe fallback when the flags file is missing:
+
+```bash
+npm --prefix api test -- tests/featureFlags.test.js
+# PASS tests/featureFlags.test.js
+```
+
+#### 4. Technical deployment vs. functional activation
+
+A **technical deployment** (deploy) puts new code into production; a **functional activation** (release) exposes a feature to users. Separating the two with OpenFeature reduces risk and lets teams deliver safely:
+
+| Aspect | Technical deployment (`Deploy`) | Functional activation (`Release`) |
+| :--- | :--- | :--- |
+| **What changes** | Container image, binaries, Kubernetes `Rollout` / pods | Feature flag state (`off` → `on`) in ConfigMap / flag provider |
+| **How it happens** | CI/CD build, Argo CD sync, Argo Rollouts (Blue/Green or Canary) | Runtime config update (no rebuild, no pod restart) |
+| **Who controls it** | Engineering / DevOps / SRE | Product & Engineering (independently of release trains) |
+| **Rollback speed** | Seconds to minutes (revert traffic / previous ReplicaSet) | Instantaneous (flip the flag back to `off`) |
+| **Blast radius** | All code paths bundled in the deployed revision | Only the specific feature gated by the flag |
+
+In practice, new code is deployed **dark** (flag `off`) during the technical deployment, validated in production, and then **activated** (flag `on`) independently—or rolled back immediately with a single flag flip if an issue appears.

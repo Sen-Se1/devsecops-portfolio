@@ -141,6 +141,8 @@ spec:
               value: http://otel-collector.observability.svc.cluster.local:4318
             - name: OTEL_TRACES_SAMPLER
               value: always_on
+            - name: FEATURE_FLAGS_FILE
+              value: /etc/feature-flags/flags.json
           envFrom:
             - configMapRef:
                 name: api-config
@@ -167,6 +169,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: feature-flags
+              mountPath: /etc/feature-flags
+              readOnly: true
           ports:
             - containerPort: 4000
               protocol: TCP
@@ -185,4 +190,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: feature-flags
+          configMap:
+            name: api-feature-flags
       restartPolicy: Always
