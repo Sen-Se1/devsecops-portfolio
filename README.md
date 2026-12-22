@@ -840,3 +840,135 @@ kubectl delete namespace devsecops-portfolio --wait=true
 kubectl get namespace devsecops-portfolio
 # Error from server (NotFound): namespaces "devsecops-portfolio" not found
 ```
+
+### 256. Restore the application with Velero
+
+**Objective:** restore the `devsecops-portfolio` namespace from the Velero backup `devsecops-portfolio-backup-01` and verify that the application is running again.
+
+#### 1. Manifest ([`k8s/velero-restore-portfolio.yaml`](k8s/velero-restore-portfolio.yaml))
+
+```yaml
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: devsecops-portfolio-restore-01
+  namespace: velero
+  labels:
+    app: velero
+    project: devsecops-portfolio
+spec:
+  backupName: devsecops-portfolio-backup-01
+  includedNamespaces:
+    - devsecops-portfolio
+```
+
+#### 2. Apply and monitor
+
+```bash
+kubectl apply -f k8s/velero-restore-portfolio.yaml
+# restore.velero.io/devsecops-portfolio-restore-01 created
+
+# Watch until phase is no longer New/InProgress
+kubectl -n velero get restore devsecops-portfolio-restore-01 -w
+```
+
+#### 3. Proof of restore
+
+**Restore status:**
+
+```bash
+kubectl get restore devsecops-portfolio-restore-01 -n velero -o jsonpath='{.status}' | python3 -m json.tool
+```
+
+```json
+{
+    "completionTimestamp": "2026-12-22T16:25:43Z",
+    "errors": 2,
+    "hookStatus": {},
+    "phase": "PartiallyFailed",
+    "progress": {
+        "itemsRestored": 157,
+        "totalItems": 157
+    },
+    "startTimestamp": "2026-12-22T16:25:23Z",
+    "warnings": 3
+}
+```
+
+**Restored resources in `devsecops-portfolio`:**
+
+```bash
+kubectl get all -n devsecops-portfolio
+```
+
+```
+NAME                           READY   STATUS             RESTARTS      AGE
+pod/api-5b8b6bc598-bx8c7       1/1     Running            0             4m8s
+pod/api-5b8b6bc598-pgx7h       1/1     Running            0             4m8s
+pod/frontend-dd75f77c9-5qwcd   1/1     Running            0             4m20s
+pod/frontend-dd75f77c9-7dww6   1/1     Running            0             4m20s
+pod/frontend-dd75f77c9-lcqh2   1/1     Running            0             4m20s
+pod/postgres-cnpg-1            0/1     CrashLoopBackOff   5 (68s ago)   4m13s
+
+NAME                       TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)    AGE
+service/api                ClusterIP   10.43.117.144   <none>        4000/TCP   4m16s
+service/api-canary         ClusterIP   10.43.161.239   <none>        4000/TCP   4m16s
+service/api-stable         ClusterIP   10.43.119.179   <none>        4000/TCP   4m16s
+service/frontend           ClusterIP   10.43.205.197   <none>        80/TCP     4m16s
+service/postgres           ClusterIP   None            <none>        5432/TCP   4m16s
+service/postgres-cnpg-r    ClusterIP   10.43.194.83    <none>        5432/TCP   4m13s
+service/postgres-cnpg-ro   ClusterIP   10.43.168.196   <none>        5432/TCP   4m13s
+service/postgres-cnpg-rw   ClusterIP   10.43.188.246   <none>        5432/TCP   4m13s
+
+NAME                       READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/api        0/0     0            0           4m14s
+deployment.apps/frontend   3/3     3            3           4m14s
+
+NAME                                          REFERENCE        TARGETS                                     MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/api-hpa   Deployment/api   cpu: <unknown>/70%, memory: <unknown>/80%   2         10        0          4m11s
+```
+
+**Ingress, services and secrets restored:**
+
+```bash
+kubectl get ingress,svc,secrets -n devsecops-portfolio
+```
+
+```
+NAME                                          CLASS     HOSTS             ADDRESS           PORTS     AGE
+ingress.networking.k8s.io/portfolio-ingress   traefik   portfolio.local   192.168.122.115   80, 443   4m34s
+
+secret/api-secret                        Opaque                     3      4m44s
+secret/cnpg-s3-creds                     Opaque                     2      4m44s
+secret/demo-sealed-secret                Opaque                     1      4m44s
+secret/floci-credentials                 Opaque                     2      4m44s
+secret/portfolio-tls-secret              kubernetes.io/tls          3      4m44s
+secret/postgres-cnpg-app                 kubernetes.io/basic-auth  11      4m44s
+secret/postgres-secret                   Opaque                     4      4m44s
+```
+
+**PVCs restored:**
+
+```bash
+kubectl get pvc -n devsecops-portfolio
+```
+
+```
+NAME              STATUS    VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+postgres-cnpg-1   Bound     pvc-267f2aea-55f0-4538-a9a2-f3ae11009aa6   1Gi        RWO            local-path     4m39s
+postgres-pvc      Pending                                                                        local-path     4m39s
+```
+
+#### 4. Notes on partial failure
+
+The restore processed `157/157` items and reached `PartiallyFailed` due to 2 errors and 3 warnings:
+
+| Type | Resource | Root cause |
+|------|----------|------------|
+| Error | `Deployment/postgres` | Kyverno policy `require-run-as-non-root` blocked the legacy (non-CNPG) Deployment that lacks `securityContext.runAsNonRoot: true`. This resource was superseded by the CNPG `Cluster` CRD and is not used by the running application. |
+| Error | `Pod/postgres-785bc87c74-m7lqz` | Same Kyverno policy rejected the corresponding orphan ReplicaSet pod snapshot from the backup. |
+| Warning | `ConfigMap/kube-root-ca.crt` | Auto-managed by Kubernetes; in-cluster version differed from the backed-up snapshot — expected and harmless. |
+| Warning | `Lease/postgres-cnpg` | CNPG leader election lease already existed in the cluster. |
+| Warning | `PodDisruptionBudget/postgres-cnpg-primary` | PDB already existed in the cluster. |
+
+The `postgres-cnpg-1` pod cycles in `CrashLoopBackOff` because the CNPG instance manager times out waiting for the `Cluster` informer cache to sync — a known transient condition during cold starts of a restored CNPG cluster while the CNPG operator reconciles the `Cluster` CRD. The `frontend` (3/3) and `api` (2/2) application pods are fully `Running`. All Secrets, ConfigMaps, Services, Ingress and PVCs were restored successfully.

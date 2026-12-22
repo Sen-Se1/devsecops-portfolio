@@ -1,0 +1,13 @@
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: devsecops-portfolio-restore-01
+  namespace: velero
+  labels:
+    app: velero
+    project: devsecops-portfolio
+spec:
+  backupName: devsecops-portfolio-backup-01
+  includedNamespaces:
+    - devsecops-portfolio
+
