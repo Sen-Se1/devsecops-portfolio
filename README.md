@@ -55,3 +55,215 @@ kubectl get crd | grep argoproj.io | grep -E 'rollout|analysis|experiment'
 # experiments.argoproj.io                                                       Namespaced   v1alpha1(storage)              2026-12-22T13:26:44Z
 # rollouts.argoproj.io                                                          Namespaced   v1alpha1(storage)              2026-12-22T13:26:54Z
 ```
+
+### 244. Deploy a new API version with a Blue/Green strategy
+
+**Objective:** deploy a new version of the API (`sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858`) using the Argo Rollouts **Blue/Green** strategy: the new version runs in a preview stack (`api-preview`), is validated, and only then receives production traffic through the active `api` service (used by the Ingress).
+
+#### 1. Switch the API from `Deployment` to `Rollout`
+
+Manifest: [`k8s/argo-rollouts-api-bluegreen.yaml`](k8s/argo-rollouts-api-bluegreen.yaml) (same pod template as the GitOps `Deployment`, plus `OTEL_*` env vars, Kyverno-compliant resources/securityContext, and Blue/Green strategy: `activeService: api`, `previewService: api-preview`, `autoPromotionEnabled: false`, `previewReplicaCount: 1`, `scaleDownDelaySeconds: 60`).
+
+Argo CD `selfHeal` is disabled on the production `Application` / `ApplicationSet` so it does not scale the old `Deployment/api` back up or revert the `api` service selector (the GitOps repo still declares a `Deployment`). Keep it disabled until the `Rollout` replaces the `Deployment` in the GitOps repo:
+
+```bash
+kubectl -n argocd patch applicationset devsecops-portfolio --type json \
+  -p='[{"op":"replace","path":"/spec/template/spec/syncPolicy/automated","value":{"prune":false,"selfHeal":false}}]'
+kubectl -n argocd patch application devsecops-portfolio-production --type json \
+  -p='[{"op":"replace","path":"/spec/syncPolicy/automated","value":{"prune":false,"selfHeal":false}}]'
+
+# Install kubectl-argo-rollouts plugin (v1.11.0)
+curl -sL https://github.com/argoproj/argo-rollouts/releases/download/v1.11.0/kubectl-argo-rollouts-linux-amd64 \
+  -o /tmp/devsecops-portfolio/kubectl-argo-rollouts
+chmod +x /tmp/devsecops-portfolio/kubectl-argo-rollouts
+
+# Create the Rollout with the current stable image (baseline) then drain the old Deployment
+kubectl apply -f k8s/argo-rollouts-api-bluegreen.yaml
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio status api --timeout=120s
+# Healthy
+kubectl -n devsecops-portfolio scale deploy api --replicas=0
+
+kubectl -n devsecops-portfolio get svc api -o jsonpath='{.spec.selector}'
+# {"app":"api","rollouts-pod-template-hash":"5cb76c55bd"}
+```
+
+#### 2. Deploy the new version to the Green (preview) stack
+
+With `autoPromotionEnabled: false`, updating the image creates the preview ReplicaSet (1 replica) and **pauses** before switching the active service:
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio set image api \
+  api=sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Name:            api
+# Status:          ॥ Paused
+# Message:         BlueGreenPause
+# Strategy:        BlueGreen
+# Images:          sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858 (preview)
+#                  sen5e1/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6 (stable, active)
+# Desired: 2   Current: 3   Updated: 1   Ready: 2   Available: 2
+# ├──# revision:4  └──⧉ api-555d57bd49  ✔ Healthy  preview
+# └──# revision:3  └──⧉ api-5cb76c55bd  ✔ Healthy  stable,active
+```
+
+Two services point to two different ReplicaSets at the same time:
+
+```bash
+kubectl -n devsecops-portfolio get svc -l app=api -o custom-columns='NAME:.metadata.name,SELECTOR:.spec.selector'
+# NAME          SELECTOR
+# api           map[app:api rollouts-pod-template-hash:5cb76c55bd]   <- Blue (production)
+# api-preview   map[app:api rollouts-pod-template-hash:555d57bd49]   <- Green (new version)
+
+# Validate production (Blue) and preview (Green) independently
+curl -sk -w '\nACTIVE HTTP %{http_code}\n' https://portfolio.local/api/health
+# {"status":"ok","message":"API is running"}
+# ACTIVE HTTP 200
+
+kubectl -n devsecops-portfolio port-forward svc/api-preview 4001:4000 &
+curl -s -w '\nPREVIEW HTTP %{http_code}\n' http://127.0.0.1:4001/api/health
+# {"status":"ok","message":"API is running"}
+# PREVIEW HTTP 200
+```
+
+#### 3. Promote the Green stack (active service cutover)
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio promote api
+# rollout 'api' promoted
+
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Name:            api
+# Status:          ✔ Healthy
+# Strategy:        BlueGreen
+# Images:          sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858 (stable, active)
+# Desired: 2   Current: 2   Updated: 2   Ready: 2   Available: 2
+# ├──# revision:4  └──⧉ api-555d57bd49  ✔ Healthy     stable,active
+# └──# revision:3  └──⧉ api-5cb76c55bd  • ScaledDown
+
+kubectl -n devsecops-portfolio get svc -l app=api -o custom-columns='NAME:.metadata.name,SELECTOR:.spec.selector'
+# NAME          SELECTOR
+# api           map[app:api rollouts-pod-template-hash:555d57bd49]
+# api-preview   map[app:api rollouts-pod-template-hash:555d57bd49]
+
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/health
+# {"status":"ok","message":"API is running"}
+# HTTP 200
+```
+
+The previous ReplicaSet is kept alive for `scaleDownDelaySeconds: 60` to allow an instant rollback (`/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio undo api`), then scaled down to 0 while the new `7ff96b9a` version serves all production traffic.
+
+### 245. Deploy a new version with a Canary strategy
+
+**Objective:** deploy a new API version progressively with the Argo Rollouts **Canary** strategy, shifting real production traffic through Traefik weighted routing (`20% → 50% → 100%`) while validating the canary before full rollout.
+
+The registry has no newer API build than `7ff96b9a…` (deployed in 244), so this task shifts from `7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858` (stable baseline) to the distinct immutable build `d0c7374c3cf025be212d952291157923767a53f6` (task 233 correlation-log version).
+
+#### 1. Canary architecture ([`k8s/argo-rollouts-api-canary.yaml`](k8s/argo-rollouts-api-canary.yaml))
+
+- `Service/api-stable` and `Service/api-canary`: targeted by the Rollout controller at the stable and canary ReplicaSets.
+- `TraefikService/api-canary` (`traefik.io/v1alpha1`): weighted round-robin between `api-stable` and `api-canary`; the controller updates the `weight` fields at each step.
+- `IngressRoute/portfolio-api-canary` (`traefik.io/v1alpha1`): routes `PathPrefix(\`/api\`)` on `websecure` to `TraefikService/api-canary`. Traefik v3 rejects `backend.resource` in a standard `networking.k8s.io/v1` Ingress (`ERR Resource backends are not supported`), so the `/api` path was removed from `Ingress/portfolio-ingress` and replaced by this `IngressRoute` (priority `100`).
+- Rollout strategy:
+
+```yaml
+strategy:
+  canary:
+    stableService: api-stable
+    canaryService: api-canary
+    trafficRouting:
+      traefik:
+        weightedTraefikServiceName: api-canary
+    steps:
+      - setWeight: 20
+      - pause: {duration: 30s}
+      - setWeight: 50
+      - pause: {}
+      - setWeight: 100
+```
+
+Replace the Blue/Green Rollout with the Canary Rollout at the current stable image:
+
+```bash
+kubectl -n devsecops-portfolio delete rollout api --ignore-not-found
+kubectl -n devsecops-portfolio delete svc api-preview --ignore-not-found
+kubectl -n devsecops-portfolio patch ingress portfolio-ingress --type json \
+  -p='[{"op":"remove","path":"/spec/rules/0/http/paths/0"}]'
+
+sed 's/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858/' \
+  k8s/argo-rollouts-api-canary.yaml > /tmp/devsecops-portfolio/argo-rollouts-api-canary-baseline.yaml
+kubectl apply -f /tmp/devsecops-portfolio/argo-rollouts-api-canary-baseline.yaml
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio status api --timeout=120s
+# Healthy
+
+kubectl -n devsecops-portfolio get traefikservice api-canary -o jsonpath='{.spec.weighted.services}'
+# [{"name":"api-stable","port":4000,"weight":100},{"name":"api-canary","port":4000,"weight":0}]
+
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/health
+# {"status":"ok","message":"API is running"}
+# HTTP 200
+```
+
+#### 2. Start the Canary deployment (20% traffic)
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio set image api \
+  api=sen5e1/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Status:          ॥ Paused
+# Message:         CanaryPauseStep
+# Strategy:        Canary
+#   Step:          1/5
+#   SetWeight:     20
+#   ActualWeight:  20
+# Images:          sen5e1/devsecops-portfolio-api:7ff96b9a… (stable)
+#                  sen5e1/devsecops-portfolio-api:d0c7374c… (canary)
+# ├──# revision:2  └──⧉ api-5cb76c55bd  ✔ Healthy  canary    (1 pod)
+# └──# revision:1  └──⧉ api-555d57bd49  ✔ Healthy  stable    (2 pods)
+
+kubectl -n devsecops-portfolio get traefikservice api-canary -o jsonpath='{.spec.weighted.services}'
+# [{"name":"api-stable","port":4000,"weight":80},{"name":"api-canary","port":4000,"weight":20}]
+```
+
+After the 30s pause the controller automatically advances to `setWeight: 50` and pauses for manual validation:
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Status:          ॥ Paused   (CanaryPauseStep)
+#   Step:          3/5
+#   SetWeight:     50
+#   ActualWeight:  50
+
+kubectl -n devsecops-portfolio get traefikservice api-canary -o jsonpath='{.spec.weighted.services}'
+# [{"name":"api-stable","port":4000,"weight":50},{"name":"api-canary","port":4000,"weight":50}]
+
+for i in $(seq 1 40); do curl -sk -o /dev/null -w '%{http_code}\n' https://portfolio.local/api/health; done | sort | uniq -c
+#     40 200
+```
+
+#### 3. Promote to 100% and verify
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio promote api
+# rollout 'api' promoted
+
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Name:            api
+# Status:          ✔ Healthy
+# Strategy:        Canary
+#   Step:          5/5
+#   SetWeight:     100
+#   ActualWeight:  100
+# Images:          sen5e1/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6 (stable)
+# Desired: 2   Current: 2   Updated: 2   Ready: 2   Available: 2
+# ├──# revision:2  └──⧉ api-5cb76c55bd  ✔ Healthy     stable
+# └──# revision:1  └──⧉ api-555d57bd49  • ScaledDown
+
+kubectl -n devsecops-portfolio get traefikservice api-canary -o jsonpath='{.spec.weighted.services}'
+# [{"name":"api-stable","port":4000,"weight":100},{"name":"api-canary","port":4000,"weight":0}]
+
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/health
+# {"status":"ok","message":"API is running"}
+# HTTP 200
+```
+
+At any paused step, `/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio abort api` immediately sets the canary weight back to `0` and removes the canary pods (full rollback to the stable version).
