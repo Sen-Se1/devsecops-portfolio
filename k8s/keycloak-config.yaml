@@ -1,0 +1,64 @@
+---
+## Realm definition
+## POST /auth/admin/realms
+keycloak_realm:
+  realm: portfolio
+  displayName: "DevSecOps Portfolio"
+  enabled: true
+  registrationAllowed: false
+  loginWithEmailAllowed: true
+  duplicateEmailsAllowed: false
+  resetPasswordAllowed: true
+  editUsernameAllowed: false
+  bruteForceProtected: true
+  sslRequired: external        # enforce HTTPS for external clients only
+---
+## OIDC client definition
+## POST /auth/admin/realms/portfolio/clients
+keycloak_client:
+  clientId: portfolio-app
+  name: "DevSecOps Portfolio App"
+  description: "OpenID Connect / OAuth2 client for the devsecops-portfolio application"
+  enabled: true
+  protocol: openid-connect
+  publicClient: false           # confidential client – requires client_secret
+  standardFlowEnabled: true     # Authorization Code flow (+ PKCE)
+  implicitFlowEnabled: false    # disabled – implicit flow is deprecated
+  directAccessGrantsEnabled: true   # Resource Owner Password Credentials (dev/test)
+  serviceAccountsEnabled: true  # Client Credentials grant (machine-to-machine)
+  authorizationServicesEnabled: false
+  redirectUris:
+    - "https://portfolio.local/*"
+    - "https://dev.portfolio.local/*"
+    - "https://staging.portfolio.local/*"
+    - "http://localhost:3000/*"
+  webOrigins:
+    - "https://portfolio.local"
+    - "https://dev.portfolio.local"
+    - "https://staging.portfolio.local"
+    - "http://localhost:3000"
+  attributes:
+    pkce.code.challenge.method: S256     # enforce PKCE for Authorization Code flow
+    access.token.lifespan: "300"         # 5 min access token TTL
+    client.session.idle.timeout: "1800"  # 30 min session idle timeout
+---
+## Realm roles
+## POST /auth/admin/realms/portfolio/roles
+keycloak_roles:
+  - name: app-user
+    description: "Standard application user"
+  - name: app-admin
+    description: "Application administrator"
+---
+## Test user (dev/test only – do not create in production)
+## POST /auth/admin/realms/portfolio/users
+keycloak_test_user:
+  username: testuser
+  email: testuser@portfolio.local
+  firstName: Test
+  lastName: User
+  enabled: true
+  emailVerified: true
+  roles:
+    - app-user
+  ## Password stored in keycloak-admin-secret (not committed here)

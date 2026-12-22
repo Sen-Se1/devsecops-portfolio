@@ -1081,3 +1081,109 @@ jwks_uri       : http://keycloak.portfolio.local/auth/realms/master/protocol/ope
 ```
 
 Keycloak 26.3.3 started in ~34 s, initialized the `master` realm and created the bootstrap admin user. Admin console is accessible at `https://keycloak.portfolio.local/auth/admin/`.
+
+### 258. Configure a realm and an OpenID Connect / OAuth2 client
+
+**Objective:** create a `portfolio` realm in Keycloak with a confidential OIDC client (`portfolio-app`), two realm roles (`app-user`, `app-admin`), and a test user; then verify the Authorization Code (PKCE), Client Credentials, and token introspection flows via the Admin REST API.
+
+#### 1. Configuration as code ([`k8s/keycloak-config.yaml`](k8s/keycloak-config.yaml))
+
+The file documents the realm, client, roles and test user as YAML for GitOps reference. The configuration was applied via the Keycloak Admin REST API using a Python script (stdlib only — no `curl` bash expansion issues with special characters in passwords).
+
+> **Note:** `keycloak.portfolio.local` must resolve on the host. Add it to `/etc/hosts`:
+> ```bash
+> sudo sed -i 's/192.168.122.115.*/& keycloak.portfolio.local/' /etc/hosts
+> ```
+
+#### 2. Apply script ([`scripts/keycloak-configure.py`](scripts/keycloak-configure.py))
+
+The script uses Python `urllib` to: obtain an admin token, create the realm, create the OIDC client, create two realm roles, create a test user, and assign the `app-user` role.
+
+```bash
+python3 scripts/keycloak-configure.py
+```
+
+#### 3. Realm
+
+| Property | Value |
+|----------|-------|
+| `realm` | `portfolio` |
+| `displayName` | DevSecOps Portfolio |
+| `enabled` | true |
+| `bruteForceProtected` | true |
+| `sslRequired` | `external` |
+| `registrationAllowed` | false |
+
+#### 4. OIDC client
+
+| Property | Value | Reason |
+|----------|-------|--------|
+| `clientId` | `portfolio-app` | |
+| `protocol` | `openid-connect` | |
+| `publicClient` | false | confidential — requires `client_secret` |
+| `standardFlowEnabled` | true | Authorization Code flow |
+| `implicitFlowEnabled` | false | implicit flow is deprecated (RFC 9700) |
+| `directAccessGrantsEnabled` | true | ROPC grant for dev/test |
+| `serviceAccountsEnabled` | true | Client Credentials grant (M2M) |
+| `pkce.code.challenge.method` | S256 | enforces PKCE on Authorization Code flow |
+| `access.token.lifespan` | 300 s | 5-minute access token TTL |
+
+#### 5. Roles and test user
+
+| Resource | Name | Detail |
+|----------|------|--------|
+| Realm role | `app-user` | Standard application user |
+| Realm role | `app-admin` | Application administrator |
+| User | `testuser` | `testuser@portfolio.local`, role: `app-user` |
+
+#### 6. Proof — flow verification
+
+```bash
+python3 scripts/keycloak-configure.py
+```
+
+```
+Realm portfolio: HTTP=201
+Client portfolio-app: HTTP=201  client_uuid=f8ff27f2-9700-4a75-b12c-398191bf06e9
+Client secret: R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW
+Role app-user: HTTP=201
+Role app-admin: HTTP=201
+User testuser: HTTP=201  user_id=dea1ae0d-4aaa-494d-8374-8e9c25d80824
+Role assignment: HTTP=204
+
+=== ROPC Token Response ===
+token_type    : Bearer
+expires_in    : 300s
+scope         : openid profile email
+
+=== Access Token Claims ===
+iss           : http://keycloak.portfolio.local/auth/realms/portfolio
+sub           : dea1ae0d-4aaa-494d-8374-8e9c25d80824
+preferred_name: testuser
+realm_access  : ['default-roles-portfolio', 'offline_access', 'uma_authorization', 'app-user']
+azp           : portfolio-app
+
+=== Client Credentials Token Claims ===
+sub           : c681eb80-3dc3-4819-aede-6a1d42bffdfc
+preferred_name: service-account-portfolio-app
+azp           : portfolio-app
+
+=== Token Introspection ===
+active        : True
+username      : testuser
+client_id     : portfolio-app
+realm_access  : ['default-roles-portfolio', 'offline_access', 'uma_authorization', 'app-user']
+```
+
+The `app-user` role appears in both the token claims and the introspection response. The OIDC discovery endpoint for the `portfolio` realm:
+
+```bash
+curl -sk https://keycloak.portfolio.local/auth/realms/portfolio/.well-known/openid-configuration \
+  | python3 -m json.tool | grep -E '"issuer"|"token_endpoint"|"jwks_uri"'
+```
+
+```json
+    "issuer": "http://keycloak.portfolio.local/auth/realms/portfolio",
+    "jwks_uri": "http://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/certs",
+    "token_endpoint": "http://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token",
+```
