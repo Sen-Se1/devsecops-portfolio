@@ -1,0 +1,13 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: postgres-cnpg-backup-01
+  namespace: devsecops-portfolio
+  labels:
+    app: postgres-cnpg
+    project: devsecops-portfolio
+spec:
+  method: barmanObjectStore
+  cluster:
+    name: postgres-cnpg
+

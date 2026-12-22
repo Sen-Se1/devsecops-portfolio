@@ -638,3 +638,82 @@ kubectl -n devsecops-portfolio exec postgres-cnpg-1 -c postgres -- \
 #  PostgreSQL 16.4 (Debian 16.4-1.pgdg110+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 10.2.1-6) 10.2.1 20210110, 64-bit | portfolio
 # (1 row)
 ```
+
+### 251. Comparison: Classic PostgreSQL `Deployment` vs. CloudNativePG
+
+| Aspect | Classic `Deployment` ([`k8s/postgres.yaml`](k8s/postgres.yaml)) | CloudNativePG Operator ([`k8s/postgres-cnpg.yaml`](k8s/postgres-cnpg.yaml)) |
+| :--- | :--- | :--- |
+| **Kubernetes abstraction** | Generic stateless `Deployment` + manual `PVC` / `Service` / `Secret` | Database-aware `Cluster` CRD reconciled by the CNPG controller |
+| **High availability & failover** | Single pod (`strategy: Recreate`), downtime on restart or node loss | Native streaming replication, automated failover, read/write/read-only services (`-rw`, `-ro`, `-r`) |
+| **Backups & PITR** | Manual (`pg_dump` CronJob + custom scripts) | Native Barman Cloud base backups + continuous WAL archiving to S3 (`Backup` / `ScheduledBackup` CRDs) |
+| **Credentials & TLS** | Manually maintained static `Secret` (`postgres-secret`) | Automatically generated and rotated `Secret` (`postgres-cnpg-app`) + internal TLS |
+| **Minor/major upgrades** | Manual image bump causing downtime | Rolling instance-by-instance upgrades with automated switchover |
+| **Observability** | Requires external exporter (`postgres_exporter`) | Built-in Prometheus metrics endpoint on port `9187` |
+| **Operational complexity** | Low (ideal for dev/lab single-instance prototypes) | Slightly higher (operator CRDs + API server egress under strict `NetworkPolicy`) |
+
+### 252. Configure a PostgreSQL backup to a Floci S3 bucket
+
+**Objective:** back up the `postgres-cnpg` cluster (base backup + compressed WAL archives) to a Floci S3 bucket (`s3://postgres-backups/`) and verify the uploaded objects.
+
+#### 1. Create the S3 bucket in Floci
+
+```bash
+kubectl -n floci port-forward svc/floci 14566:4566 &
+curl -sS -X PUT http://127.0.0.1:14566/postgres-backups -w '\nPUT_BUCKET_HTTP=%{http_code}\n'
+# PUT_BUCKET_HTTP=200
+```
+
+#### 2. Configure CNPG backup & egress ([`k8s/postgres-cnpg.yaml`](k8s/postgres-cnpg.yaml))
+
+- **`NetworkPolicy/allow-postgres-cnpg`**: added egress rule to namespace `floci` on TCP port `4566`.
+- **`Secret/cnpg-s3-creds`**: stores Floci S3 test credentials (`ACCESS_KEY_ID` / `SECRET_ACCESS_KEY`).
+- **`Cluster/postgres-cnpg`**: added `spec.backup.barmanObjectStore` pointing to `destinationPath: s3://postgres-backups/` and `endpointURL: http://floci.floci.svc.cluster.local:4566` with `gzip` compression for both `data` and `wal`.
+
+> **Note:** CloudNativePG `v1.31.0` logs a deprecation warning for native `spec.backup.barmanObjectStore` (scheduled for removal in `v1.32.0` in favor of the Barman Cloud Plugin). It remains fully functional on `v1.31.0`.
+
+```bash
+kubectl apply -f k8s/postgres-cnpg.yaml
+kubectl -n devsecops-portfolio wait --for=condition=Ready cluster/postgres-cnpg --timeout=120s
+```
+
+#### 3. Trigger the backup ([`k8s/postgres-cnpg-backup.yaml`](k8s/postgres-cnpg-backup.yaml))
+
+```bash
+kubectl apply -f k8s/postgres-cnpg-backup.yaml
+# backup.postgresql.cnpg.io/postgres-cnpg-backup-01 created
+```
+
+#### 4. Proof of backup
+
+`Backup/postgres-cnpg-backup-01` status:
+
+```yaml
+status:
+  backupId: 20261222T155834
+  backupName: backup-20261222155832
+  beginLSN: 0/4000028
+  beginWal: "000000010000000000000004"
+  destinationPath: s3://postgres-backups/
+  endLSN: 0/4000138
+  endWal: "000000010000000000000004"
+  endpointURL: http://floci.floci.svc.cluster.local:4566
+  majorVersion: 16
+  method: barmanObjectStore
+  phase: completed
+  reconciliationStartedAt: "2026-12-22T15:58:32Z"
+  reconciliationTerminatedAt: "2026-12-22T15:58:46Z"
+  serverName: postgres-cnpg
+```
+
+Objects verified directly in the Floci `postgres-backups` S3 bucket:
+
+```bash
+kubectl -n floci port-forward svc/floci 14567:4566 &
+curl -sS http://127.0.0.1:14566/postgres-backups | python3 -c \
+  "import sys,xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); ns={'s':'http://s3.amazonaws.com/doc/2006-03-01/'}; print('\n'.join(f\"{c.find('s:Key',ns).text}  ({c.find('s:Size',ns).text} bytes)\" for c in r.findall('s:Contents',ns)))"
+# postgres-cnpg/base/20261222T155834/backup.info  (1417 bytes)
+# postgres-cnpg/base/20261222T155834/data.tar.gz  (4136045 bytes)
+# postgres-cnpg/wals/0000000100000000/000000010000000000000003.gz  (17835 bytes)
+# postgres-cnpg/wals/0000000100000000/000000010000000000000004.00000028.backup.gz  (209 bytes)
+# postgres-cnpg/wals/0000000100000000/000000010000000000000004.gz  (16508 bytes)
+```

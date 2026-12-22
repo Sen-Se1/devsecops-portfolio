@@ -59,6 +59,26 @@ spec:
           protocol: TCP
         - port: 8000
           protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: floci
+      ports:
+        - port: 4566
+          protocol: TCP
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cnpg-s3-creds
+  namespace: devsecops-portfolio
+  labels:
+    app: postgres-cnpg
+    project: devsecops-portfolio
+type: Opaque
+stringData:
+  ACCESS_KEY_ID: "test"
+  SECRET_ACCESS_KEY: "test"
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -88,4 +108,20 @@ spec:
     limits:
       cpu: "500m"
       memory: "512Mi"
+
+  backup:
+    barmanObjectStore:
+      destinationPath: s3://postgres-backups/
+      endpointURL: http://floci.floci.svc.cluster.local:4566
+      s3Credentials:
+        accessKeyId:
+          name: cnpg-s3-creds
+          key: ACCESS_KEY_ID
+        secretAccessKey:
+          name: cnpg-s3-creds
+          key: SECRET_ACCESS_KEY
+      wal:
+        compression: gzip
+      data:
+        compression: gzip
 
