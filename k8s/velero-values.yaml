@@ -80,3 +80,4 @@ kubectl:
     runAsGroup: 65532
     capabilities:
       drop: ["ALL"]
+

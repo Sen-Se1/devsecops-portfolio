@@ -718,3 +718,47 @@ curl -sS http://127.0.0.1:14566/postgres-backups | python3 -c \
 # postgres-cnpg/wals/0000000100000000/000000010000000000000004.gz  (16508 bytes)
 # postgres-cnpg/wals/0000000100000000/000000010000000000000005.gz  (16590 bytes)
 ```
+
+## XLIX. Backup and Disaster Recovery
+
+### 253. Install Velero using a Floci S3 bucket
+
+**Objective:** install **Velero** (`v1.18.2`, Helm chart `vmware-tanzu/velero` `12.2.6`) in the `velero` namespace using a Floci S3 bucket (`s3://velero-backups/`) as the default `BackupStorageLocation`.
+
+#### 1. Create the S3 bucket in Floci
+
+```bash
+kubectl -n floci port-forward svc/floci 14568:4566 &
+curl -sS -X PUT http://127.0.0.1:14568/velero-backups -w '\nPUT_BUCKET_HTTP=%{http_code}\n'
+# PUT_BUCKET_HTTP=200
+```
+
+#### 2. Install Velero with Helm ([`k8s/velero-values.yaml`](k8s/velero-values.yaml))
+
+The values file configures `velero/velero-plugin-for-aws:v1.11.0`, points the default `BackupStorageLocation` at `http://floci.floci.svc.cluster.local:4566` with `s3ForcePathStyle: "true"`, provides Floci credentials via a Kubernetes `Secret`, and satisfies all enforced Kyverno policies (`resources.requests/limits`, `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, pinned tags).
+
+```bash
+helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts
+helm repo update vmware-tanzu
+
+helm upgrade --install velero vmware-tanzu/velero \
+  --namespace velero \
+  --create-namespace \
+  -f k8s/velero-values.yaml \
+  --timeout 180s
+```
+
+#### 3. Verification
+
+```bash
+kubectl -n velero rollout status deploy/velero --timeout=180s
+# deployment "velero" successfully rolled out
+
+kubectl -n velero get pods -o wide
+# NAME                      READY   STATUS    RESTARTS   AGE    IP            NODE     NOMINATED NODE   READINESS GATES
+# velero-847f46ccf9-j7ln9   1/1     Running   0          4m4s   10.42.0.193   ubuntu   <none>           <none>
+
+kubectl -n velero get backupstoragelocation
+# NAME      PHASE       LAST VALIDATED   AGE     DEFAULT
+# default   Available   50s              4m24s   true
+```
