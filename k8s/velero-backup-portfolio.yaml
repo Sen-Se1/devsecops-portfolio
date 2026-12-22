@@ -1,0 +1,14 @@
+apiVersion: velero.io/v1
+kind: Backup
+metadata:
+  name: devsecops-portfolio-backup-01
+  namespace: velero
+  labels:
+    app: velero
+    project: devsecops-portfolio
+spec:
+  includedNamespaces:
+    - devsecops-portfolio
+  storageLocation: default
+  ttl: 720h0m0s
+

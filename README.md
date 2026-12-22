@@ -762,3 +762,63 @@ kubectl -n velero get backupstoragelocation
 # NAME      PHASE       LAST VALIDATED   AGE     DEFAULT
 # default   Available   50s              4m24s   true
 ```
+
+### 254. Back up the `devsecops-portfolio` namespace
+
+**Objective:** create an on-demand Velero backup of the entire `devsecops-portfolio` namespace stored in the Floci `velero-backups` S3 bucket.
+
+#### 1. Manifest ([`k8s/velero-backup-portfolio.yaml`](k8s/velero-backup-portfolio.yaml))
+
+```yaml
+apiVersion: velero.io/v1
+kind: Backup
+metadata:
+  name: devsecops-portfolio-backup-01
+  namespace: velero
+spec:
+  includedNamespaces:
+    - devsecops-portfolio
+  storageLocation: default
+  ttl: 720h0m0s
+```
+
+#### 2. Apply & verify
+
+Because both CloudNativePG and Velero register a `backup` CRD, specify the fully qualified resource `backup.velero.io` when querying with `kubectl`:
+
+```bash
+kubectl apply -f k8s/velero-backup-portfolio.yaml
+# backup.velero.io/devsecops-portfolio-backup-01 created
+
+kubectl -n velero get backup.velero.io devsecops-portfolio-backup-01 -o yaml | grep -A 12 '^status:'
+# status:
+#   completionTimestamp: "2026-12-22T16:14:53Z"
+#   expiration: "2027-01-21T16:14:50Z"
+#   formatVersion: 1.1.0
+#   hookStatus: {}
+#   phase: Completed
+#   progress:
+#     itemsBackedUp: 220
+#     totalItems: 220
+#   startTimestamp: "2026-12-22T16:14:50Z"
+#   version: 1
+```
+
+Objects verified in the Floci `s3://velero-backups/` bucket:
+
+```bash
+kubectl -n floci port-forward svc/floci 14569:4566 >/dev/null 2>&1 & PF_PID=$!
+sleep 2
+curl -sS http://127.0.0.1:14569/velero-backups | python3 -c \
+  "import sys,xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); ns={'s':'http://s3.amazonaws.com/doc/2006-03-01/'}; print('\n'.join(f\"{c.find('s:Key',ns).text}  ({c.find('s:Size',ns).text} bytes)\" for c in r.findall('s:Contents',ns)))"
+kill $PF_PID
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-itemoperations.json.gz  (27 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-logs.gz  (18110 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-podvolumebackups.json.gz  (29 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-resource-list.json.gz  (2677 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-results.gz  (49 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-volumeinfo.json.gz  (329 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01-volumesnapshots.json.gz  (29 bytes)
+# backups/devsecops-portfolio-backup-01/devsecops-portfolio-backup-01.tar.gz  (926845 bytes)
+# backups/devsecops-portfolio-backup-01/velero-backup.json  (4099 bytes)
+```
