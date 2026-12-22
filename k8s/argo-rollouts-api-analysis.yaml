@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: api-error-rate
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  args:
+    - name: canary-hash
+  metrics:
+    - name: canary-error-rate
+      interval: 15s
+      count: 3
+      failureLimit: 0
+      initialDelay: 10s
+      successCondition: result[0] < 0.05
+      failureCondition: result[0] >= 0.05
+      provider:
+        prometheus:
+          address: http://prometheus-server.monitoring.svc.cluster.local:80
+          query: |
+            (
+              sum(rate(http_request_errors_total{
+                namespace="devsecops-portfolio",
+                job="kubernetes-pods",
+                rollouts_pod_template_hash="{{args.canary-hash}}"
+              }[2m]))
+              /
+              clamp_min(
+                sum(rate(http_requests_total{
+                  namespace="devsecops-portfolio",
+                  job="kubernetes-pods",
+                  rollouts_pod_template_hash="{{args.canary-hash}}"
+                }[2m])),
+                0.001
+              )
+            ) or vector(0)

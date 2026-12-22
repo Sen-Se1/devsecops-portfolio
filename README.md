@@ -358,3 +358,123 @@ curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/health
 # {"status":"ok","message":"API is running"}
 # HTTP 200
 ```
+
+### 247. Automatic rollback based on Prometheus error-rate analysis
+
+**Objective:** gate the Canary rollout with a Prometheus `AnalysisTemplate` that measures the **canary error rate** and automatically aborts/rolls back to the stable version as soon as the error threshold (`5%`) is exceeded.
+
+#### 1. Prometheus `AnalysisTemplate` ([`k8s/argo-rollouts-api-analysis.yaml`](k8s/argo-rollouts-api-analysis.yaml))
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: api-error-rate
+  namespace: devsecops-portfolio
+spec:
+  args:
+    - name: canary-hash
+  metrics:
+    - name: canary-error-rate
+      interval: 15s
+      count: 3
+      failureLimit: 0
+      initialDelay: 10s
+      successCondition: result[0] < 0.05
+      failureCondition: result[0] >= 0.05
+      provider:
+        prometheus:
+          address: http://prometheus-server.monitoring.svc.cluster.local:80
+          query: |
+            (
+              sum(rate(http_request_errors_total{
+                namespace="devsecops-portfolio",
+                job="kubernetes-pods",
+                rollouts_pod_template_hash="{{args.canary-hash}}"
+              }[2m]))
+              /
+              clamp_min(
+                sum(rate(http_requests_total{
+                  namespace="devsecops-portfolio",
+                  job="kubernetes-pods",
+                  rollouts_pod_template_hash="{{args.canary-hash}}"
+                }[2m])),
+                0.001
+              )
+            ) or vector(0)
+```
+
+- Prometheus scrapes the API pods with the `rollouts_pod_template_hash` label, so the query measures **only the canary ReplicaSet**, not stable traffic. The hash is injected at runtime by the Rollout (`podTemplateHashValue: Latest`).
+- `failureLimit: 0` means a **single** measurement at or above `5%` fails the `AnalysisRun` and immediately triggers the rollback.
+
+```bash
+kubectl apply -f k8s/argo-rollouts-api-analysis.yaml
+# analysistemplate.argoproj.io/api-error-rate created
+```
+
+#### 2. Analysis step in the Canary strategy ([`k8s/argo-rollouts-api-canary.yaml`](k8s/argo-rollouts-api-canary.yaml))
+
+```yaml
+steps:
+  - setWeight: 10
+  - pause: {duration: 30s}
+  - setWeight: 25
+  - pause: {duration: 20s}
+  - analysis:
+      templates:
+        - templateName: api-error-rate
+      args:
+        - name: canary-hash
+          valueFrom:
+            podTemplateHashValue: Latest
+  - setWeight: 50
+  - pause: {}
+  - setWeight: 100
+```
+
+#### 3. Triggering and observing the automatic rollback
+
+A Canary deployment of `d0c7374c3cf025be212d952291157923767a53f6` from stable `7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858` was started, then 4xx errors (`POST /api/contact` with empty JSON body → `400`, then rate-limit `429`) were sent to `svc/api-canary` while the analysis ran:
+
+```bash
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio set image api \
+  api=sen5e1/devsecops-portfolio-api:d0c7374c3cf025be212d952291157923767a53f6
+
+# During the analysis step, generate errors on the canary service only
+kubectl -n devsecops-portfolio port-forward svc/api-canary 4011:4000 &
+for i in $(seq 1 300); do
+  curl -s -o /dev/null -X POST http://127.0.0.1:4011/api/contact \
+    -H 'Content-Type: application/json' -d '{}'
+  sleep 0.2
+done
+
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio get rollout api --watch=false
+# Name:            api
+# Status:          ✖ Degraded
+# Message:         RolloutAborted: Rollout aborted update to revision 10: Step-based analysis phase
+#                  error/failed: Metric "canary-error-rate" assessed Failed due to failed (1) > failureLimit (0)
+# Strategy:        Canary   Step: 0/8   SetWeight: 0   ActualWeight: 0
+# Images:          sen5e1/devsecops-portfolio-api:7ff96b9a… (stable)
+#                  sen5e1/devsecops-portfolio-api:d0c7374c… (canary)
+# ├──# revision:10
+# │  ├──⧉ api-5cb76c55bd      ReplicaSet   • ScaledDown   canary,delay:passed
+# │  └──α api-5cb76c55bd-10-4 AnalysisRun  ✖ Failed       ✖ 1
+# └──# revision:9
+#    └──⧉ api-555d57bd49      ReplicaSet   ✔ Healthy      stable (2 pods ready)
+
+kubectl -n devsecops-portfolio get analysisrun api-5cb76c55bd-10-4 \
+  -o jsonpath='{.status.metricResults[0].measurements}' | python3 -m json.tool
+# "phase": "Failed"
+# "value": "[0.6230165115477789]"     <- 62.3% error rate > 5% threshold
+
+kubectl -n devsecops-portfolio get traefikservice api-canary -o jsonpath='{.spec.weighted.services}'
+# [{"name":"api-stable","port":4000,"weight":100},{"name":"api-canary","port":4000,"weight":0}]
+```
+
+The canary weight was reset to `0` automatically, the canary ReplicaSet was scaled down, and the stable version `7ff96b9a…` kept serving all production traffic (`/api/health` → `HTTP 200`). Events: `Warning MetricFailed`, `Warning AnalysisRunFailed`, `Warning RolloutAborted`.
+
+**Capture of the automatic rollback:**
+
+![Automatic rollback after Prometheus error-rate analysis failed](images/101-argo-rollouts-prometheus-auto-rollback.png)
+
+After a rollback, clear the `Degraded` status with `/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio undo api` (`Rollout Healthy`, stable `7ff96b9a…`, 2/2 ready).
