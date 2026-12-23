@@ -1357,3 +1357,65 @@ curl -sk 'https://keycloak.portfolio.local/auth/admin/realms/portfolio/roles' \
 # uma_authorization         ${role_uma_authorization}
 # user                      Standard portfolio user role
 ```
+
+### 261. Protect an API route by user role (RBAC)
+
+**Objective:** protect `GET /api/admin/status` in [`api/src/routes/adminRoutes.js`](api/src/routes/adminRoutes.js) using the `jwtAuth` and `requireRole` middleware from [`api/src/middleware/jwtAuth.js`](api/src/middleware/jwtAuth.js) so only authenticated users holding the required Keycloak realm role (`app-user` or `app-admin`) can access it.
+
+```js
+// api/src/routes/adminRoutes.js
+router.get(
+  "/admin/status",
+  jwtAuth,
+  requireRole("app-user", "app-admin"),
+  (req, res) => {
+    res.json({
+      authenticated: true,
+      subject: req.auth.sub,
+      username: req.auth.preferred_username,
+      roles: req.auth.realm_access?.roles ?? [],
+    });
+  },
+);
+```
+
+#### Authorized access example (`200 OK` — user with `app-user` role)
+
+```bash
+USER_TOKEN=$(curl -sk -X POST \
+  'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'client_id=portfolio-app' \
+  -d 'client_secret=R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW' \
+  -d 'username=testuser' \
+  -d 'password=T3stUser@2026!' \
+  -d 'grant_type=password' \
+  -d 'scope=openid profile email' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/admin/status \
+  -H "Authorization: Bearer $USER_TOKEN"
+# {"authenticated":true,"subject":"dea1ae0d-4aaa-494d-8374-8e9c25d80824","username":"testuser","roles":["default-roles-portfolio","offline_access","uma_authorization","app-user"]}
+# HTTP 200
+```
+
+#### Denied access examples (`403 Forbidden` & `401 Unauthorized`)
+
+```bash
+# Valid token without the required role (client_credentials token) -> 403 Forbidden
+SVC_TOKEN=$(curl -sk -X POST \
+  'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'client_id=portfolio-app' \
+  -d 'client_secret=R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW' \
+  -d 'grant_type=client_credentials' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/admin/status \
+  -H "Authorization: Bearer $SVC_TOKEN"
+# {"error":"Insufficient role","required":["app-user","app-admin"]}
+# HTTP 403
+
+# Missing Authorization header -> 401 Unauthorized
+curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/admin/status
+# {"error":"Missing or malformed Authorization header"}
+# HTTP 401
+```
