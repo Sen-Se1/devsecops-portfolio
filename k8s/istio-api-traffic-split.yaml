@@ -1,0 +1,53 @@
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: api-stable-mtls
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  host: api-stable.devsecops-portfolio.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: api-canary-mtls
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  host: api-canary.devsecops-portfolio.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: api-traffic-split
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  hosts:
+    - api
+    - api.devsecops-portfolio.svc.cluster.local
+  http:
+    - route:
+        - destination:
+            host: api-stable.devsecops-portfolio.svc.cluster.local
+            port:
+              number: 4000
+          weight: 80
+        - destination:
+            host: api-canary.devsecops-portfolio.svc.cluster.local
+            port:
+              number: 4000
+          weight: 20
+

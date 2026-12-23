@@ -1541,3 +1541,37 @@ kubectl -n devsecops-portfolio get pods -l 'app in (frontend,api)'
 ```
 
 > **Note:** under `default-deny-all`, [`k8s/istio-network-policy.yaml`](k8s/istio-network-policy.yaml) (`allow-istio-control-plane-egress`) allows `istio-proxy` egress to `istio-system` on TCP ports `15012` and `15014`.
+
+### 265. Distribute traffic between two API versions with Istio
+
+**Objective:** create an Istio `VirtualService` to split traffic between `api-stable` (**80%**) and `api-canary` (**20%**) with mTLS (`ISTIO_MUTUAL`) enabled on both destinations.
+
+#### 1. Manifest ([`k8s/istio-api-traffic-split.yaml`](k8s/istio-api-traffic-split.yaml))
+
+- **`DestinationRule/api-stable-mtls`** and **`DestinationRule/api-canary-mtls`**: enforce `tls.mode: ISTIO_MUTUAL` for both backend services.
+- **`VirtualService/api-traffic-split`**: intercepts requests sent to `api` / `api.devsecops-portfolio.svc.cluster.local` and distributes **80%** to `api-stable:4000` and **20%** to `api-canary:4000`.
+
+```bash
+kubectl apply -f k8s/istio-api-traffic-split.yaml
+
+kubectl -n devsecops-portfolio get virtualservice,destinationrule
+# NAME                                                   GATEWAYS   HOSTS                                                 AGE
+# virtualservice.networking.istio.io/api-traffic-split              ["api","api.devsecops-portfolio.svc.cluster.local"]   61s
+
+# NAME                                                  HOST                                               AGE
+# destinationrule.networking.istio.io/api-canary-mtls   api-canary.devsecops-portfolio.svc.cluster.local   61s
+# destinationrule.networking.istio.io/api-mtls          api.devsecops-portfolio.svc.cluster.local          68m
+# destinationrule.networking.istio.io/api-stable-mtls   api-stable.devsecops-portfolio.svc.cluster.local   61s
+# destinationrule.networking.istio.io/frontend-mtls     frontend.devsecops-portfolio.svc.cluster.local     68m
+```
+
+#### 2. Comparison: Istio `VirtualService` vs. Argo Rollouts Canary
+
+| Aspect | Istio `VirtualService` | Argo Rollouts Canary |
+| :--- | :--- | :--- |
+| **Role** | **Traffic routing layer** (L7 service mesh) | **Deployment lifecycle controller** (progressive delivery) |
+| **Automation** | Static weights until you update/GitOps-sync the `VirtualService` | Automated step-by-step ramp (`10% → 25% → 50% → 100%`) with pauses |
+| **Metrics & rollback** | Does not auto-rollback on its own (requires Flagger or Argo Rollouts) | Built-in `AnalysisTemplate` (Prometheus) with automatic abort/rollback |
+| **Routing granularity** | Very rich (weights, HTTP headers, cookies, paths, retries, fault injection) | Delegates advanced routing to a traffic router (Traefik, Istio, Gateway API) |
+| **Scope** | East-West (service-to-service inside the mesh) and North-South | Primarily orchestrates ReplicaSets and updates the router weights |
+| **Best together** | In production, **Argo Rollouts** orchestrates the rollout and dynamically updates the Istio **`VirtualService`** weights | Same — complementary rather than mutually exclusive |
