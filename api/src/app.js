@@ -24,7 +24,7 @@ app.use(
   cors({
     origin: allowedOrigins,
     credentials: false,
-    allowedHeaders: ["Content-Type", CORRELATION_ID_HEADER],
+    allowedHeaders: ["Content-Type", "Authorization", CORRELATION_ID_HEADER],
   }),
 );
 

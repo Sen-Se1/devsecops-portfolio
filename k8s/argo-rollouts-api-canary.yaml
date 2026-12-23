@@ -64,7 +64,7 @@ spec:
   entryPoints:
     - websecure
   routes:
-    - match: PathPrefix(`/api`)
+    - match: PathPrefix(`/api`) && !PathPrefix(`/api/auth`)
       kind: Rule
       priority: 100
       services:
@@ -132,8 +132,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: sen5e1/devsecops-portfolio-api:7ff96b9a10c8e4fa26d1bd01e95fdd7ac8738858
-          imagePullPolicy: Always
+          image: sen5e1/devsecops-portfolio-api:oidc
+          imagePullPolicy: Never
           env:
             - name: OTEL_SERVICE_NAME
               value: devsecops-portfolio-api
@@ -152,6 +152,8 @@ spec:
                 name: postgres-secret
             - secretRef:
                 name: floci-secret
+            - secretRef:
+                name: oidc-secret
           resources:
             requests:
               cpu: "100m"

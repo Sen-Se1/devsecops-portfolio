@@ -1,3 +1,5 @@
+import UserMenu from "@/components/UserMenu";
+
 export default function Header() {
   return (
     <>
@@ -7,6 +9,7 @@ export default function Header() {
         <a href="#projects">Projects</a>
         <a href="#experience">Experience</a>
         <a href="#contact">Contact</a>
+        <UserMenu />
       </nav>
 
       <header className="hero">

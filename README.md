@@ -1075,9 +1075,9 @@ print('jwks_uri       :', d['jwks_uri'])
 ```
 
 ```
-issuer         : http://keycloak.portfolio.local/auth/realms/master
-token_endpoint : http://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/token
-jwks_uri       : http://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/certs
+issuer         : https://keycloak.portfolio.local/auth/realms/master
+token_endpoint : https://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/token
+jwks_uri       : https://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/certs
 ```
 
 Keycloak 26.3.3 started in ~34 s, initialized the `master` realm and created the bootstrap admin user. Admin console is accessible at `https://keycloak.portfolio.local/auth/admin/`.
@@ -1157,7 +1157,7 @@ expires_in    : 300s
 scope         : openid profile email
 
 === Access Token Claims ===
-iss           : http://keycloak.portfolio.local/auth/realms/portfolio
+iss           : https://keycloak.portfolio.local/auth/realms/portfolio
 sub           : dea1ae0d-4aaa-494d-8374-8e9c25d80824
 preferred_name: testuser
 realm_access  : ['default-roles-portfolio', 'offline_access', 'uma_authorization', 'app-user']
@@ -1183,7 +1183,115 @@ curl -sk https://keycloak.portfolio.local/auth/realms/portfolio/.well-known/open
 ```
 
 ```json
-    "issuer": "http://keycloak.portfolio.local/auth/realms/portfolio",
-    "jwks_uri": "http://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/certs",
-    "token_endpoint": "http://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token",
+    "issuer": "https://keycloak.portfolio.local/auth/realms/portfolio",
+    "jwks_uri": "https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/certs",
+    "token_endpoint": "https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token",
 ```
+
+> `KC_HOSTNAME=https://keycloak.portfolio.local/auth` is set in [`k8s/keycloak-values.yaml`](k8s/keycloak-values.yaml) so discovery, issued tokens and NextAuth all use the same HTTPS issuer.
+
+### 259. Add OIDC authentication to the DevSecOps Portfolio
+
+**Objective:** integrate Keycloak OIDC into both the Next.js frontend (NextAuth Authorization Code + PKCE, JWT sessions) and the Express API (Bearer JWT verification against Keycloak JWKS with realm-role authorization), and protect `/projects/*` and `/admin/*` in the browser.
+
+#### 1. Architecture
+
+| Component | Implementation | File |
+|-----------|----------------|------|
+| NextAuth handler | `NextAuth(authOptions)` at `/api/auth/[...nextauth]`, `KeycloakProvider` with PKCE (`S256`) + `state`, JWT sessions (30 min) | [`app/api/auth/[...nextauth]/route.ts`](app/api/auth/[...nextauth]/route.ts), [`lib/auth.ts`](lib/auth.ts) |
+| Browser sign-in | `/auth/signin` with "Sign in with Keycloak", header `UserMenu` (sign in/out, role badge) | [`app/auth/signin/page.tsx`](app/auth/signin/page.tsx), [`components/AuthProvider.tsx`](components/AuthProvider.tsx), [`components/UserMenu.tsx`](components/UserMenu.tsx), [`components/Header.tsx`](components/Header.tsx) |
+| Route protection | Next.js 16 `proxy.ts` checks `getToken()` with `NEXTAUTH_SECRET`; unauthenticated users are redirected to `/auth/signin?callbackUrl=<public URL>` | [`proxy.ts`](proxy.ts) |
+| API JWT verification | `jose` `createRemoteJWKSet` + `jwtVerify` on `http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/auth/realms/portfolio/protocol/openid-connect/certs`; accepts the public HTTPS / legacy HTTP / internal issuers; requires `app-user` or `app-admin` | [`api/src/middleware/jwtAuth.js`](api/src/middleware/jwtAuth.js) |
+| Protected API endpoint | `GET /api/admin/status` returns authenticated subject, username and realm roles | [`api/src/routes/adminRoutes.js`](api/src/routes/adminRoutes.js), [`api/src/routes/index.js`](api/src/routes/index.js) |
+| CORS | `Authorization` added to `allowedHeaders` so browsers can send Bearer tokens | [`api/src/app.js`](api/src/app.js) |
+| CSP | `connect-src`, `frame-src`, `form-action` allow `https://keycloak.portfolio.local` | [`next.config.ts`](next.config.ts) |
+
+`lib/auth.ts` disables OIDC discovery (`wellKnown: ""`) and builds the issuer explicitly: the **authorization endpoint** is the browser-facing `https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/auth`, while **token**, **userinfo** and **JWKS** use `KEYCLOAK_INTERNAL_ISSUER` inside the cluster. This keeps the `iss` claim aligned with the public HTTPS issuer and avoids hairpinning through the LoadBalancer VIP blocked by `default-deny-all`.
+
+#### 2. Manifests
+
+| File | Change |
+|------|--------|
+| [`k8s/oidc-secret.yaml`](k8s/oidc-secret.yaml) | `NEXTAUTH_SECRET`, `KEYCLOAK_CLIENT_SECRET` |
+| [`k8s/configmap.yaml`](k8s/configmap.yaml) | `KEYCLOAK_ISSUER`, `KEYCLOAK_INTERNAL_ISSUER`, `KEYCLOAK_CLIENT_ID`, `NEXTAUTH_URL` in `frontend-config`; `KEYCLOAK_ISSUER` (internal JWKS URL) in `api-config` |
+| [`k8s/frontend-deployment.yaml`](k8s/frontend-deployment.yaml), [`k8s/api-deployment.yaml`](k8s/api-deployment.yaml) | `:oidc` images and `envFrom` `oidc-secret` |
+| [`k8s/argo-rollouts-api-canary.yaml`](k8s/argo-rollouts-api-canary.yaml) | `:oidc` image, `oidc-secret`, exclusion `!PathPrefix(`/api/auth`)` on the IngressRoute so NextAuth routes go to the frontend |
+| [`k8s/network-policy.yaml`](k8s/network-policy.yaml) | `allow-frontend-to-keycloak` and `allow-api-to-keycloak` (egress TCP 8080 → `keycloak` namespace) |
+
+```bash
+kubectl apply -f k8s/oidc-secret.yaml -f k8s/configmap.yaml \
+  -f k8s/network-policy.yaml -f k8s/frontend-deployment.yaml \
+  -f k8s/api-deployment.yaml -f k8s/argo-rollouts-api-canary.yaml
+```
+
+#### 3. Build and promote the OIDC images
+
+The `:oidc` images are built locally and imported into k3s containerd (they are not pushed to Docker Hub):
+
+```bash
+docker build -t sen5e1/devsecops-portfolio-frontend:oidc .
+docker build -t sen5e1/devsecops-portfolio-api:oidc -f api/Dockerfile api
+docker save sen5e1/devsecops-portfolio-frontend:oidc -o /tmp/devsecops-portfolio/frontend-oidc.tar
+docker save sen5e1/devsecops-portfolio-api:oidc    -o /tmp/devsecops-portfolio/api-oidc.tar
+# ctr -n k8s.io images import ... via a privileged hostPath helper pod in kube-system
+kubectl -n devsecops-portfolio rollout restart deploy/frontend deploy/api
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio promote api
+```
+
+```
+rollout 'api' promoted
+Name:            api
+Namespace:       devsecops-portfolio
+Status:          ✔ Healthy
+Strategy:        Canary
+  Step:          8/8
+  SetWeight:     100
+  ActualWeight:  100
+Images:          sen5e1/devsecops-portfolio-api:oidc (stable)
+Replicas:
+  Desired:       2
+  Current:       2
+  Updated:       2
+```
+
+#### 4. Proof — NextAuth OIDC flow
+
+```bash
+curl -sk https://portfolio.local/api/auth/providers
+curl -sk -I https://portfolio.local/projects | grep -i '^location'
+curl -sk -I https://portfolio.local/admin    | grep -i '^location'
+```
+
+```
+{"keycloak":{"id":"keycloak","name":"Keycloak","type":"oauth","signinUrl":"https://portfolio.local/api/auth/signin/keycloak","callbackUrl":"https://portfolio.local/api/auth/callback/keycloak"}}
+
+location: /auth/signin?callbackUrl=https%3A%2F%2Fportfolio.local%2Fprojects
+location: /auth/signin?callbackUrl=https%3A%2F%2Fportfolio.local%2Fadmin
+```
+
+Driving the full Authorization Code + PKCE flow (`/api/auth/csrf` → `/api/auth/signin/keycloak` → Keycloak login form with `testuser` → `/api/auth/callback/keycloak`):
+
+```
+signin response: {'url': 'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/auth?client_id=portfolio-app&scope=openid%20email%20profile&response_type=code&redirect_uri=https%3A%2F%2Fportfolio.local%2Fapi%2Fauth%2Fcallback%2Fkeycloak&state=...&code_challenge=...&code_challenge_method=S256'}
+Keycloak login page: 200 ... form: True
+post-login final: 200 https://portfolio.local/projects
+session user: {'name': 'Test User', 'email': 'testuser@portfolio.local'}
+session roles: ['default-roles-portfolio', 'offline_access', 'uma_authorization', 'app-user']
+GET /projects: 200
+with session /admin: 404   (proxy allows the request; no /admin page exists yet)
+```
+
+#### 5. Proof — API Bearer JWT validation and RBAC
+
+```bash
+# Obtain a user token (app-user) and a service token (no realm roles)
+# GET https://portfolio.local/api/admin/status with each token
+```
+
+| Request | HTTP | Response |
+|---------|------|----------|
+| No `Authorization` header | `401` | `{"error":"Missing or malformed Authorization header"}` |
+| Valid `testuser` ROPC Bearer JWT | `200` | `{"authenticated":true,"username":"testuser","roles":["default-roles-portfolio","offline_access","uma_authorization","app-user"]}` |
+| Client Credentials token (no roles) | `403` | `{"error":"Insufficient role","required":["app-user","app-admin"]}` |
+| Tampered signature | `401` | `{"error":"Invalid or expired token","detail":"signature verification failed"}` |
+| `GET /api/health` (public) | `200` | `{"status":"ok","message":"API is running"}` |

@@ -37,8 +37,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: sen5e1/devsecops-portfolio-api@sha256:d286504cd19ef9499c5de6b02809504f1ed0360533cfd7a2d2e4d1de92483221
-          imagePullPolicy: Always
+          image: sen5e1/devsecops-portfolio-api:oidc
+          imagePullPolicy: Never
           ports:
             - containerPort: 4000
               protocol: TCP
@@ -51,6 +51,8 @@ spec:
                 name: postgres-secret
             - secretRef:
                 name: floci-secret
+            - secretRef:
+                name: oidc-secret
           env:
             - name: OTEL_SERVICE_NAME
               value: "devsecops-portfolio-api"

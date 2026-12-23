@@ -257,6 +257,52 @@ spec:
         - port: 4318
           protocol: TCP
 ---
+# Allow frontend pods to reach Keycloak for OIDC token/JWKS/userinfo exchange.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-to-keycloak
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# Allow API pods to reach Keycloak for JWKS fetch (OIDC JWT verification).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-to-keycloak
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+spec:
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+      ports:
+        - port: 8080
+          protocol: TCP
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

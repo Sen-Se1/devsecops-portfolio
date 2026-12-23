@@ -9,5 +9,6 @@ router.use(require("./profileRoutes"));
 router.use(require("./projectRoutes"));
 router.use(require("./skillRoutes"));
 router.use(require("./contactRoutes"));
+router.use(require("./adminRoutes"));
 
 module.exports = router;

@@ -25,19 +25,101 @@ nav {
   z-index: 1000;
   background: #111827;
   padding: 15px 30px;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 30px;
+  flex-wrap: wrap;
 }
 
 nav a {
   color: white;
   text-decoration: none;
-  margin: 0 15px;
   font-weight: bold;
   transition: 0.3s;
 }
 
 nav a:hover {
   color: #60a5fa;
+}
+
+/* Auth (header) */
+.auth-status {
+  color: #9ca3af;
+  font-size: 14px;
+}
+
+.auth-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, border-color 0.2s, transform 0.2s;
+  white-space: nowrap;
+}
+
+.auth-btn:hover {
+  transform: translateY(-1px);
+}
+
+.auth-btn:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+.auth-btn--signin {
+  background: transparent;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.auth-btn--signin:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.7);
+}
+
+.auth-btn--signout {
+  background: transparent;
+  color: #d1d5db;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 6px 14px;
+  font-size: 13px;
+}
+
+.auth-btn--signout:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.auth-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: 10px;
+}
+
+.auth-user-name {
+  color: #e5e7eb;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auth-badge {
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
 /* =========================
@@ -215,9 +297,19 @@ footer {
 ========================= */
 
 @media (max-width: 700px) {
+  nav {
+    gap: 14px;
+    padding: 14px 16px;
+  }
+
   nav a {
-    margin: 0 6px;
     font-size: 14px;
+  }
+
+  .auth-user {
+    width: 100%;
+    justify-content: center;
+    margin-left: 0;
   }
 
   .hero h1 {
@@ -338,4 +430,87 @@ footer {
   #contact {
     padding: 25px 20px;
   }
+}
+
+/* =========================
+   Sign-in page
+========================= */
+
+.signin-page {
+  min-height: calc(100vh - 120px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 20px;
+}
+
+.signin-card {
+  width: 100%;
+  max-width: 440px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 16px;
+  padding: 40px 36px;
+  box-shadow: 0 10px 30px rgba(17, 24, 39, 0.08);
+  text-align: center;
+}
+
+.signin-eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #2563eb;
+  margin-bottom: 10px;
+}
+
+.signin-title {
+  font-size: 32px;
+  color: #111827;
+  margin-bottom: 10px;
+}
+
+.signin-copy {
+  color: #6b7280;
+  font-size: 15px;
+  margin-bottom: 28px;
+}
+
+.signin-btn {
+  width: 100%;
+  padding: 14px 24px;
+  background: #2563eb;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.2s, box-shadow 0.2s;
+}
+
+.signin-btn:hover {
+  background: #1d4ed8;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+}
+
+.signin-btn:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+.signin-hint {
+  margin-top: 20px;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.signin-hint code {
+  background: #f3f4f6;
+  color: #111827;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
 }

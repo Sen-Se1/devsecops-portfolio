@@ -30,14 +30,16 @@ spec:
           type: RuntimeDefault
       containers:
         - name: frontend
-          image: sen5e1/devsecops-portfolio-frontend@sha256:6ec5f16675c3b9a3ab43ca87742f82d988fccfbf2a6c0eb52a785d2a1c92864f
-          imagePullPolicy: Always
+          image: sen5e1/devsecops-portfolio-frontend:oidc
+          imagePullPolicy: Never
           ports:
             - containerPort: 3000
               protocol: TCP
           envFrom:
             - configMapRef:
                 name: frontend-config
+            - secretRef:
+                name: oidc-secret
           env:
             - name: OTEL_SERVICE_NAME
               value: "devsecops-portfolio-frontend"
