@@ -1466,3 +1466,34 @@ kubectl -n istio-system get pods,svc
 # control plane version: 1.32.2
 # data plane version: none
 ```
+
+### 263. Enable mTLS between `frontend` and `backend` (`api`)
+
+**Objective:** enable Istio mutual TLS (`ISTIO_MUTUAL`) between the `frontend` and `api` services in `devsecops-portfolio`.
+
+#### 1. Manifest ([`k8s/istio-mtls.yaml`](k8s/istio-mtls.yaml))
+
+- **`PeerAuthentication/default`** (`mtls.mode: PERMISSIVE`): keeps external non-meshed traffic (Traefik ingress and Prometheus scraping) working while allowing mTLS for meshed workloads.
+- **`DestinationRule/api-mtls`** and **`DestinationRule/frontend-mtls`** (`tls.mode: ISTIO_MUTUAL`): enforce Istio mTLS on service-to-service traffic to `api.devsecops-portfolio.svc.cluster.local` and `frontend.devsecops-portfolio.svc.cluster.local`.
+
+#### 2. Apply & enable sidecar injection
+
+```bash
+kubectl label namespace devsecops-portfolio istio-injection=enabled --overwrite
+kubectl apply -f k8s/istio-mtls.yaml
+
+kubectl -n devsecops-portfolio get peerauthentication,destinationrule
+# NAME                                           MODE         AGE
+# peerauthentication.security.istio.io/default   PERMISSIVE   98s
+
+# NAME                                                HOST                                             AGE
+# destinationrule.networking.istio.io/api-mtls        api.devsecops-portfolio.svc.cluster.local        98s
+# destinationrule.networking.istio.io/frontend-mtls   frontend.devsecops-portfolio.svc.cluster.local   98s
+```
+
+To inject the Envoy sidecar (`2/2`) into existing `frontend` and `api` pods (so the `DestinationRule` `ISTIO_MUTUAL` mTLS is active on the wire):
+
+```bash
+kubectl -n devsecops-portfolio rollout restart deploy/frontend
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio restart api
+```

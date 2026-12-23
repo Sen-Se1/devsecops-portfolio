@@ -1,0 +1,39 @@
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: devsecops-portfolio
+  labels:
+    project: devsecops-portfolio
+spec:
+  mtls:
+    mode: PERMISSIVE
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: api-mtls
+  namespace: devsecops-portfolio
+  labels:
+    app: api
+    project: devsecops-portfolio
+spec:
+  host: api.devsecops-portfolio.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: frontend-mtls
+  namespace: devsecops-portfolio
+  labels:
+    app: frontend
+    project: devsecops-portfolio
+spec:
+  host: frontend.devsecops-portfolio.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+
