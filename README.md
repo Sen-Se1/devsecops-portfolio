@@ -1309,3 +1309,51 @@ curl -sk https://portfolio.local/api/admin/status \
 | Client Credentials token (no roles) | `403` | `{"error":"Insufficient role","required":["app-user","app-admin"]}` |
 | Tampered signature | `401` | `{"error":"Invalid or expired token","detail":"signature verification failed"}` |
 | `GET /api/health` (public) | `200` | `{"status":"ok","message":"API is running"}` |
+
+### 260. Create Keycloak realm roles (`user`, `developer`, `admin`)
+
+**Objective:** create the three application realm roles (`user`, `developer`, and `admin`) in the `portfolio` Keycloak realm using the Admin REST API.
+
+```bash
+# Authenticate as admin-cli against the master realm
+ADMIN_TOKEN=$(curl -sk -X POST \
+  'https://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/token' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'client_id=admin-cli' \
+  -d 'username=admin' \
+  -d 'password=K3ycl04k@Admin!' \
+  -d 'grant_type=password' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+# Create roles in the portfolio realm
+for ROLE in user developer admin; do
+  curl -sk -X POST \
+    'https://keycloak.portfolio.local/auth/admin/realms/portfolio/roles' \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$ROLE\"}"
+done
+```
+
+Verification in the **`portfolio`** realm (`https://keycloak.portfolio.local/auth/admin/master/console/#/portfolio/roles`):
+
+```bash
+ADMIN_TOKEN=$(curl -sk -X POST \
+  'https://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/token' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'client_id=admin-cli' \
+  -d 'username=admin' \
+  -d 'password=K3ycl04k@Admin!' \
+  -d 'grant_type=password' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+curl -sk 'https://keycloak.portfolio.local/auth/admin/realms/portfolio/roles' \
+  -H "Authorization: Bearer $ADMIN_TOKEN" | python3 -c \
+  "import sys,json; print('\n'.join(f\"{r['name']:25s} {r.get('description','')}\" for r in sorted(json.load(sys.stdin), key=lambda x: x['name'])))"
+# admin                     Administrator role with full access
+# app-admin                 Application administrator
+# app-user                  Standard application user
+# default-roles-portfolio   ${role_default-roles}
+# developer                 Developer role with access to development features
+# offline_access            ${role_offline-access}
+# uma_authorization         ${role_uma_authorization}
+# user                      Standard portfolio user role
+```
