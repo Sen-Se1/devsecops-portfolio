@@ -1575,3 +1575,40 @@ kubectl -n devsecops-portfolio get virtualservice,destinationrule
 | **Routing granularity** | Very rich (weights, HTTP headers, cookies, paths, retries, fault injection) | Delegates advanced routing to a traffic router (Traefik, Istio, Gateway API) |
 | **Scope** | East-West (service-to-service inside the mesh) and North-South | Primarily orchestrates ReplicaSets and updates the router weights |
 | **Best together** | In production, **Argo Rollouts** orchestrates the rollout and dynamically updates the Istio **`VirtualService`** weights | Same — complementary rather than mutually exclusive |
+
+## LII. Advanced CI/CD Security
+
+### 266. Replace static cloud credentials with OIDC / Workload Identity Federation
+
+**Audit of `.github/workflows/`:**
+
+- No static cloud credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, GCP service account JSON, or Azure client secrets) are used in any workflow.
+- [`.github/workflows/activity-9-tests.yml`](.github/workflows/activity-9-tests.yml) already declares `permissions: id-token: write` for keyless OIDC authentication (used by Cosign).
+- Docker Hub still uses `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` because Docker Hub does not support GitHub Actions OIDC federation.
+
+#### Example: AWS OIDC configuration (no static keys)
+
+When integrating a cloud provider that supports OIDC (such as AWS), grant `id-token: write` and assume a scoped IAM role instead of storing long-lived keys in GitHub Secrets:
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+
+steps:
+  - name: Configure AWS credentials (OIDC)
+    uses: aws-actions/configure-aws-credentials@v4
+    with:
+      role-to-assume: arn:aws:iam::<ACCOUNT_ID>:role/github-actions-portfolio
+      aws-region: us-east-1
+```
+
+#### Why an ephemeral token is preferable to a static secret
+
+| Aspect | Static secret (Access Key / PAT) | Ephemeral OIDC token |
+| :--- | :--- | :--- |
+| **Lifetime** | Months or years until manually rotated | Minutes (typically 15 min – 1 hour), expires automatically |
+| **Storage** | Stored in GitHub Secrets (risk of leak/exfiltration) | Never stored — generated on the fly per workflow run |
+| **Scope / Trust** | Broadly reusable from anywhere if leaked | Bound to a specific repo, branch, or environment via the JWT `sub` claim |
+| **Rotation** | Manual and error-prone | Automatic on every job execution |
+| **Auditability** | Hard to attribute to a single workflow run | Each STS session is tied to the exact workflow run identity |
