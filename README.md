@@ -1497,3 +1497,47 @@ To inject the Envoy sidecar (`2/2`) into existing `frontend` and `api` pods (so 
 kubectl -n devsecops-portfolio rollout restart deploy/frontend
 /tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio restart api
 ```
+
+### 264. Verify mTLS encryption between `frontend` and `backend` (`api`)
+
+#### 1. Unblock sidecar injection (lab)
+
+```bash
+kubectl label namespace devsecops-portfolio pod-security.kubernetes.io/enforce=privileged --overwrite
+kubectl -n devsecops-portfolio rollout restart deploy/frontend
+/tmp/devsecops-portfolio/kubectl-argo-rollouts -n devsecops-portfolio restart api
+```
+
+#### 2. Wait until pods are `2/2 Running`
+
+```bash
+kubectl -n devsecops-portfolio get pods -l 'app in (frontend,api)'
+```
+
+#### 3. Verify mTLS with `istioctl`
+
+```bash
+kubectl -n devsecops-portfolio get pods -l 'app in (frontend,api)'
+# frontend-5dff44d7d9-c97jv   2/2     Running   3 (16m ago)   46m
+# frontend-5dff44d7d9-h7fcq   2/2     Running   0             6m44s
+# api-78d5689957-8rvsj        2/2     Running   3 (11m ago)   43m
+# api-78d5689957-nr786        2/2     Running   0             6m52s
+
+/tmp/devsecops-portfolio/istioctl x describe pod -n devsecops-portfolio frontend-5dff44d7d9-c97jv
+# DestinationRule: frontend-mtls for "frontend.devsecops-portfolio.svc.cluster.local"
+#    Traffic Policy TLS Mode: ISTIO_MUTUAL
+# Effective PeerAuthentication:
+#    Workload mTLS mode: PERMISSIVE
+# Applied PeerAuthentication:
+#    default.devsecops-portfolio
+
+/tmp/devsecops-portfolio/istioctl x describe pod -n devsecops-portfolio api-78d5689957-8rvsj
+# DestinationRule: api-mtls for "api.devsecops-portfolio.svc.cluster.local"
+#    Traffic Policy TLS Mode: ISTIO_MUTUAL
+# Effective PeerAuthentication:
+#    Workload mTLS mode: PERMISSIVE
+# Applied PeerAuthentication:
+#    default.devsecops-portfolio
+```
+
+> **Note:** under `default-deny-all`, [`k8s/istio-network-policy.yaml`](k8s/istio-network-policy.yaml) (`allow-istio-control-plane-egress`) allows `istio-proxy` egress to `istio-system` on TCP ports `15012` and `15014`.
