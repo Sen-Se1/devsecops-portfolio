@@ -1286,6 +1286,20 @@ with session /admin: 404   (proxy allows the request; no /admin page exists yet)
 ```bash
 # Obtain a user token (app-user) and a service token (no realm roles)
 # GET https://portfolio.local/api/admin/status with each token
+# get a Keycloak access token (test user)
+TOKEN=$(curl -sk -X POST \
+  'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'client_id=portfolio-app' \
+  -d 'client_secret=R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW' \
+  -d 'username=testuser' \
+  -d 'password=T3stUser@2026!' \
+  -d 'grant_type=password' \
+  -d 'scope=openid profile email' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+# call the protected API
+curl -sk https://portfolio.local/api/admin/status \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 | Request | HTTP | Response |
