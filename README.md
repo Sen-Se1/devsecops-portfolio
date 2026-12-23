@@ -1419,3 +1419,50 @@ curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/admin/status
 # {"error":"Missing or malformed Authorization header"}
 # HTTP 401
 ```
+
+## LI. Service Mesh
+
+### 262. Install Istio in the lab cluster (and compare with Linkerd)
+
+**Objective:** install the **Istio** service mesh control plane (`v1.32.2`, `minimal` profile) in the `istio-system` namespace and compare Istio with Linkerd.
+
+#### 1. Comparison: Istio vs. Linkerd
+
+| Aspect | Istio | Linkerd |
+| :--- | :--- | :--- |
+| **Data plane proxy** | **Envoy** (C++, feature-rich, higher memory footprint) | **linkerd2-proxy** (Rust, ultra-lightweight, fast) |
+| **Resource overhead** | Higher CPU/memory per pod and control plane | Very low CPU/memory footprint |
+| **Traffic management** | Advanced (`VirtualService`, `DestinationRule`, retries, circuit breaking, fault injection, mirroring, Gateway API) | Focused and simpler (Gateway API / HTTPRoute, retries, timeouts, traffic splits) |
+| **Security (mTLS)** | Automatic mTLS + fine-grained L7 `AuthorizationPolicy` (JWT, RBAC) | Automatic mTLS by default with minimal configuration + `AuthorizationPolicy` |
+| **Ambient mode** | Built-in **Ambient Mesh** (sidecarless `ztunnel` + optional waypoint proxies) | Sidecar-based |
+| **Operational complexity** | Steeper learning curve, many CRDs | Very simple install & day-2 operations |
+| **Best fit** | Complex multi-team/enterprise routing, L7 policies, custom Envoy filters | Lightweight mTLS + golden metrics with minimal ops overhead |
+
+#### 2. Installation ([`k8s/istio-operator.yaml`](k8s/istio-operator.yaml))
+
+The Google Storage Helm repository returned `403 Forbidden`, so `istioctl` `v1.32.2` was downloaded directly from GitHub releases and installed with the `minimal` profile (control plane `istiod` only, leaving Traefik as the ingress controller) and Kyverno-compliant resource requests/limits:
+
+```bash
+curl -sL https://github.com/istio/istio/releases/download/1.32.2/istioctl-1.32.2-linux-amd64.tar.gz \
+  | tar -xz -C /tmp/devsecops-portfolio
+chmod +x /tmp/devsecops-portfolio/istioctl
+
+/tmp/devsecops-portfolio/istioctl install -f k8s/istio-operator.yaml -y
+```
+
+#### 3. Verification
+
+```bash
+kubectl -n istio-system get pods,svc
+# NAME                          READY   STATUS    RESTARTS   AGE
+# pod/istiod-79b6bd6844-w6qhw   1/1     Running   0          71s
+# 
+# NAME                                  TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)                                 AGE
+# service/istiod                        ClusterIP   10.43.184.52    <none>        15010/TCP,15012/TCP,443/TCP,15014/TCP   71s
+# service/istiod-revision-tag-default   ClusterIP   10.43.114.253   <none>        15010/TCP,15012/TCP,443/TCP,15014/TCP   43s
+
+/tmp/devsecops-portfolio/istioctl version
+# client version: 1.32.2
+# control plane version: 1.32.2
+# data plane version: none
+```
