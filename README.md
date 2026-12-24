@@ -1613,8 +1613,6 @@ steps:
 | **Rotation** | Manual and error-prone | Automatic on every job execution |
 | **Auditability** | Hard to attribute to a single workflow run | Each STS session is tied to the exact workflow run identity |
 
-## LII. CI/CD Infrastructure
-
 ### 267. Deploy self-hosted GitHub Actions Runners (Actions Runner Controller)
 
 **Objective:** install **ARC** (`gha-runner-scale-set-controller` + `gha-runner-scale-set` v0.15.1) in Kubernetes to run GitHub Actions jobs on a self-hosted `k8s-runner` scale set targeting the `Sen-Se1/devsecops-portfolio` repository.
@@ -1718,10 +1716,16 @@ helm list -A | grep arc-
 ```
 
 ```
-NAME              NAMESPACE    REVISION   UPDATED                                 STATUS     CHART                                  APP VERSION
-arc-controller    arc-system   1          <timestamp>                             deployed   gha-runner-scale-set-controller-0.15.1 0.15.1
-arc-runner-set    arc-runners  1          <timestamp>                             deployed   gha-runner-scale-set-0.15.1           0.15.1
+arc-controller  	arc-system         	2       	2026-12-24 10:45:38.888646715 +0100 CET	deployed	gha-runner-scale-set-controller-0.15.1	0.15.1
+arc-runner-set  	arc-runners        	5       	2026-12-24 11:00:27.309908587 +0100 CET	deployed	gha-runner-scale-set-0.15.1           	0.15.1
 ```
+
+**Operational note (single-node cluster):** the Kyverno admission controller's default liveness/startup probe thresholds were too aggressive on this CPU-constrained node (`validate.kyverno.svc-fail` returned `500` and blocked ARC runner pod creation). Increasing `failureThreshold` (`liveness: 12`, `startup: 24`, `readiness: 12`) let it become `1/1 Running` so admission succeeded.
+
+Scale-set tuning applied after the initial install (recorded in `k8s/arc-runner-values.yaml`):
+
+- Runner pod requests lowered to `50m` CPU / `256Mi` memory (`limits: 1` CPU / `1Gi`) so a runner can schedule on the single-node cluster even when CPU requests are nearly saturated.
+- `template.spec.volumes` deliberately does **not** define `work`; `containerMode.kubernetes` injects an ephemeral `volumeClaimTemplate` from `kubernetesModeWorkVolumeClaim` (`local-path`, `5Gi`), and `kubernetesModeAdditionalRoleRules` grants the runner ServiceAccount `persistentvolumeclaims` access so the container hook can create the per-job work PVC.
 
 #### 6. Activation — provide a real GitHub PAT
 
@@ -1757,10 +1761,22 @@ The listener pod (`k8s-runner-*-listener`, `arc-system`) is created automaticall
 
 #### 7. Smoke-test workflow
 
-[`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner`, checks out the repo, installs Node 22, runs the frontend tests and prints a summary. Trigger it manually:
+[`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner` with `container: node:22` (required by `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true` in Kubernetes container mode), checks out the repo, runs `npm test` and prints a summary. It is triggered by a push to `main` or `Activite-9` touching the workflow file, or manually on the default branch:
 
 ```bash
 gh workflow run k8s-runner-test.yml
 ```
 
-Or push to `main` with a change to the workflow file.
+The push trigger also verifies the full chain: `workflow_dispatch` / `push` → listener → ephemeral runner pod → per-job container pod + `local-path` work PVC.
+
+**Verified end-to-end on `Activite-9`** ([run `51566525034`](https://github.com/Sen-Se1/devsecops-portfolio/actions/runs/51566525034)):
+
+| Stage | Result |
+|-------|--------|
+| `AutoscalingRunnerSet/k8s-runner` | `Running` (`minRunners: 0`, `maxRunners: 5`) |
+| Listener pod | `k8s-runner-9b687c98-listener` `1/1 Running` |
+| Ephemeral runner pod | `k8s-runner-runner-jmpvb` `1/1 Running` |
+| Work PVC | `k8s-runner-runner-jmpvb-work` `5Gi Bound` (`local-path`) |
+| Job container pod | `k8s-runner-runner-jmpvb-workflow` `1/1 Running` (`Runner hostname: k8s-runner-runner-jmpvb-workflow`) |
+| Job conclusion | `completed success` — `Test Suites: 2 passed, 2 total`, `Tests: 4 passed, 4 total` |
+| Cleanup | Runner pod, job pod and work PVC removed automatically after the job |

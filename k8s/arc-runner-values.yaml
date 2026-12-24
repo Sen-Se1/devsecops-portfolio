@@ -35,17 +35,14 @@ template:
             value: "true"
         resources:
           requests:
-            cpu: 500m
-            memory: 512Mi
+            cpu: 50m
+            memory: 256Mi
           limits:
-            cpu: "2"
-            memory: 2Gi
+            cpu: "1"
+            memory: 1Gi
         volumeMounts:
           - name: work
             mountPath: /home/runner/_work
-    volumes:
-      - name: work
-        emptyDir: {}
 
 ## Container mode: kubernetes (jobs run as separate pods — no Docker-in-Docker)
 containerMode:
@@ -56,6 +53,11 @@ containerMode:
     resources:
       requests:
         storage: 5Gi
+  # The container hook creates/deletes a work PVC per job.
+  kubernetesModeAdditionalRoleRules:
+    - apiGroups: [""]
+      resources: ["persistentvolumeclaims"]
+      verbs: ["get", "list", "create", "delete"]
 
 ## Controller service account reference (auto-discovery is unreliable during install)
 controllerServiceAccount:
