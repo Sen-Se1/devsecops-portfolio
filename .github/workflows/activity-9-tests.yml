@@ -1,15 +1,15 @@
-name: Activity 8 - Sequential CI Security Pipeline
+name: Activity 9 - Sequential CI Security Pipeline
 
 on:
   push:
     branches:
       - main
-      - Activite-8
+      - Activite-9
 
   pull_request:
     branches:
       - main
-      - Activite-8
+      - Activite-9
 
   release:
     types: [published]
