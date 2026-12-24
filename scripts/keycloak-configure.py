@@ -8,67 +8,79 @@ Requires keycloak.portfolio.local to resolve (add to /etc/hosts):
   192.168.122.115  keycloak.portfolio.local
 
 Usage:
+  export KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
+  export KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
   python3 scripts/keycloak-configure.py
+
+Optional:
+  KEYCLOAK_URL        Keycloak base URL (default: https://keycloak.portfolio.local/auth)
+  KEYCLOAK_CA_BUNDLE  Path to a CA bundle for TLS verification (lab uses a
+                      self-signed certificate, so verification is off by default)
 """
 
 import base64
 import json
+import os
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 
-BASE = "https://keycloak.portfolio.local/auth"
-ADMIN_USER = "admin"
-ADMIN_PASS = "K3ycl04k@Admin!"
+import requests
+import urllib3
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+BASE = os.environ.get("KEYCLOAK_URL", "https://keycloak.portfolio.local/auth")
+ADMIN_USER = os.environ.get("KEYCLOAK_ADMIN_USER", "admin")
 CLIENT_ID_NAME = "portfolio-app"
-CLIENT_SECRET_VALUE = "R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW"
+# Lab uses a self-signed CA; set KEYCLOAK_CA_BUNDLE to a CA file to verify TLS.
+CA_BUNDLE = os.environ.get("KEYCLOAK_CA_BUNDLE", False)
+TIMEOUT = 30
 
-# Disable SSL verification for the self-signed portfolio CA
-import ssl
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+
+def require_env(name):
+    value = os.environ.get(name)
+    if not value:
+        sys.exit(f"Missing required environment variable: {name}")
+    return value
+
+
+ADMIN_PASS = require_env("KEYCLOAK_ADMIN_PASSWORD")
+TEST_USER_PASS = require_env("KEYCLOAK_TESTUSER_PASSWORD")
 
 
 def get_token(realm="master"):
-    data = urllib.parse.urlencode({
-        "client_id": "admin-cli",
-        "username": ADMIN_USER,
-        "password": ADMIN_PASS,
-        "grant_type": "password",
-    }).encode()
-    req = urllib.request.Request(
+    r = requests.post(
         f"{BASE}/realms/{realm}/protocol/openid-connect/token",
-        data=data, method="POST",
+        data={
+            "client_id": "admin-cli",
+            "username": ADMIN_USER,
+            "password": ADMIN_PASS,
+            "grant_type": "password",
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        verify=CA_BUNDLE,
+        timeout=TIMEOUT,
     )
-    req.add_header("Content-Type", "application/x-www-form-urlencoded")
-    with urllib.request.urlopen(req, context=CTX) as r:
-        return json.load(r)["access_token"]
+    r.raise_for_status()
+    return r.json()["access_token"]
 
 
 def api(method, path, body=None, token=None):
     url = f"{BASE}/admin{path}"
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", f"Bearer {token}")
+    headers = {"Authorization": f"Bearer {token}"}
     if body is not None:
-        req.add_header("Content-Type", "application/json")
+        headers["Content-Type"] = "application/json"
     try:
-        with urllib.request.urlopen(req, context=CTX) as r:
-            loc = r.headers.get("Location", "")
-            try:
-                rb = json.load(r)
-            except Exception:
-                rb = {}
-            return r.status, rb, loc
-    except urllib.error.HTTPError as e:
-        body_bytes = e.read()
-        try:
-            rb = json.loads(body_bytes)
-        except Exception:
-            rb = {"raw": body_bytes.decode(errors="replace")}
-        return e.code, rb, ""
+        r = requests.request(
+            method, url, json=body, headers=headers,
+            verify=CA_BUNDLE, timeout=TIMEOUT,
+        )
+    except requests.RequestException as e:
+        return 0, {"error": str(e)}, ""
+    try:
+        rb = r.json()
+    except ValueError:
+        rb = {}
+    return r.status_code, rb, r.headers.get("Location", "")
 
 
 def decode_jwt_payload(jwt):
@@ -78,14 +90,15 @@ def decode_jwt_payload(jwt):
 
 
 def oidc_post(path, data):
-    encoded = urllib.parse.urlencode(data).encode()
-    req = urllib.request.Request(
+    r = requests.post(
         f"{BASE}/realms/portfolio/protocol/openid-connect/{path}",
-        data=encoded, method="POST",
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        verify=CA_BUNDLE,
+        timeout=TIMEOUT,
     )
-    req.add_header("Content-Type", "application/x-www-form-urlencoded")
-    with urllib.request.urlopen(req, context=CTX) as r:
-        return json.load(r)
+    r.raise_for_status()
+    return r.json()
 
 
 # ---------------------------------------------------------------------------
@@ -148,9 +161,11 @@ _, clients, _ = api("GET", f"/realms/portfolio/clients?clientId={CLIENT_ID_NAME}
 client_uuid = clients[0]["id"]
 print(f"Client {CLIENT_ID_NAME}: {label}  client_uuid={client_uuid}")
 
+# Fetch the client secret from Keycloak rather than storing it in this script.
 token = get_token()
 _, secret_body, _ = api("GET", f"/realms/portfolio/clients/{client_uuid}/client-secret", token=token)
-print(f"Client secret: {secret_body.get('value')}")
+client_secret = secret_body.get("value", "")
+print("Client secret: ******** (retrieved from Keycloak)")
 
 # ---------------------------------------------------------------------------
 # 3. Roles
@@ -174,7 +189,7 @@ s, _, loc = api("POST", "/realms/portfolio/users", {
     "lastName": "User",
     "enabled": True,
     "emailVerified": True,
-    "credentials": [{"type": "password", "value": "T3stUser@2026!", "temporary": False}],
+    "credentials": [{"type": "password", "value": TEST_USER_PASS, "temporary": False}],
 }, token=token)
 label = "already exists" if s == 409 else f"HTTP={s}"
 
@@ -200,9 +215,9 @@ print()
 # ROPC grant
 tok = oidc_post("token", {
     "client_id": CLIENT_ID_NAME,
-    "client_secret": CLIENT_SECRET_VALUE,
+    "client_secret": client_secret,
     "username": "testuser",
-    "password": "T3stUser@2026!",
+    "password": TEST_USER_PASS,
     "grant_type": "password",
     "scope": "openid profile email",
 })
@@ -221,7 +236,7 @@ print(f"azp           : {payload.get('azp')}")
 # Client Credentials grant
 cc_tok = oidc_post("token", {
     "client_id": CLIENT_ID_NAME,
-    "client_secret": CLIENT_SECRET_VALUE,
+    "client_secret": client_secret,
     "grant_type": "client_credentials",
     "scope": "openid",
 })
@@ -234,7 +249,7 @@ print(f"azp           : {cc_payload.get('azp')}")
 # Token introspection
 intro = oidc_post("token/introspect", {
     "client_id": CLIENT_ID_NAME,
-    "client_secret": CLIENT_SECRET_VALUE,
+    "client_secret": client_secret,
     "token": tok["access_token"],
 })
 print("\n=== Token Introspection ===")
