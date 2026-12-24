@@ -1900,14 +1900,29 @@ kubectl get netpol -n arc-runners
 # arc-runners-restricted-egress   <none>         18m
 ```
 
-Verify that an internal application service is unreachable from the runner while public endpoints still work:
+**Live verification:** because `minRunners: 0`, no runner pod exists until a job is queued (§267, Option A: `git commit --allow-empty -m "ci: trigger ARC k8s-runner smoke test" && git push origin Activite-9`). Catch the ephemeral runner pod while it is alive using its `actions-ephemeral-runner=True` label, then check that an internal application service is unreachable while public endpoints still work:
 
 ```bash
-kubectl exec <runner-pod> -n arc-runners -- curl -sS --max-time 5 http://10.43.117.144:4000/api/health
-# curl: (7) Failed to connect ... → BLOCKED
-kubectl exec <runner-pod> -n arc-runners -- curl -sS -o /dev/null -w '%{http_code}\n' https://api.github.com
+# Wait for a live runner pod (up to ~3 min while the image/PVC are prepared)
+RUNNER_POD=""
+for i in $(seq 1 60); do
+  RUNNER_POD=$(kubectl get pod -n arc-runners -l actions-ephemeral-runner=True \
+    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  [ -n "$RUNNER_POD" ] && break
+  sleep 3
+done
+echo "Runner pod: $RUNNER_POD"
+
+kubectl exec "$RUNNER_POD" -n arc-runners -- id
+# uid=1001(runner) gid=123(docker) groups=123(docker),27(sudo),100(users)
+
+kubectl exec "$RUNNER_POD" -n arc-runners -- curl -sS --max-time 5 http://10.43.117.144:4000/api/health
+# curl: (7) Failed to connect to 10.43.117.144 port 4000 after 0 ms → BLOCKED
+kubectl exec "$RUNNER_POD" -n arc-runners -- curl -sS -o /dev/null -w '%{http_code}\n' https://api.github.com
 # 200
 ```
+
+The same checks work on the `-workflow` job container pod (no label selector needed: `kubectl get pod -n arc-runners | grep workflow`). All three objects are removed when the job finishes, so `kubectl get pods -n arc-runners` returns `No resources found` at rest — this is expected.
 
 #### 5. Ephemeral runners
 
