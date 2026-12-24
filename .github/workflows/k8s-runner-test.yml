@@ -1,4 +1,5 @@
 name: "K8s Runner Smoke Test"
+# Task 267: ARC self-hosted runner, Kubernetes container mode (job container + work PVC).
 
 on:
   workflow_dispatch:
