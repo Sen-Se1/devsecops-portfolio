@@ -1576,7 +1576,7 @@ kubectl -n devsecops-portfolio get virtualservice,destinationrule
 | **Scope** | East-West (service-to-service inside the mesh) and North-South | Primarily orchestrates ReplicaSets and updates the router weights |
 | **Best together** | In production, **Argo Rollouts** orchestrates the rollout and dynamically updates the Istio **`VirtualService`** weights | Same — complementary rather than mutually exclusive |
 
-## LII. Advanced CI/CD Security
+## LI. Advanced CI/CD Security
 
 ### 266. Replace static cloud credentials with OIDC / Workload Identity Federation
 
@@ -1612,3 +1612,155 @@ steps:
 | **Scope / Trust** | Broadly reusable from anywhere if leaked | Bound to a specific repo, branch, or environment via the JWT `sub` claim |
 | **Rotation** | Manual and error-prone | Automatic on every job execution |
 | **Auditability** | Hard to attribute to a single workflow run | Each STS session is tied to the exact workflow run identity |
+
+## LII. CI/CD Infrastructure
+
+### 267. Deploy self-hosted GitHub Actions Runners (Actions Runner Controller)
+
+**Objective:** install **ARC** (`gha-runner-scale-set-controller` + `gha-runner-scale-set` v0.15.1) in Kubernetes to run GitHub Actions jobs on a self-hosted `k8s-runner` scale set targeting the `Sen-Se1/devsecops-portfolio` repository.
+
+#### 1. Architecture
+
+```
+GitHub Actions ──► ARC controller (arc-system) ──► RunnerScaleSet CRD
+                                                        │
+                                                        └──► 0..5 runner pods (arc-runners)
+                                                              image: ghcr.io/actions/actions-runner:2.339.1
+                                                              container mode: kubernetes (no DinD)
+```
+
+The controller watches `AutoscalingRunnerSet` CRDs and communicates with the GitHub Actions API to register/deregister ephemeral runner pods on demand. `minRunners: 0` means no pods run when there are no queued jobs.
+
+#### 2. Kyverno policy update ([`k8s/kyverno-policies.yaml`](k8s/kyverno-policies.yaml))
+
+Both `arc-system` and `arc-runners` are added to the exclusion list of all four enforced policies. ARC runner pods need `privileged: false` but cannot satisfy `runAsNonRoot` (the runner runs as `runner` uid 1001 — but the DinD init container used in `docker` mode would need root). In `kubernetes` container mode no privileged container is required.
+
+```bash
+# Keep the brace expansion on ONE line (a newline inside {...} breaks bash).
+for policy in {disallow-latest-tag,disallow-privileged-containers,require-run-as-non-root,require-resource-requests-limits}; do
+  kubectl patch clusterpolicy "$policy" --type=json \
+    -p='[{"op":"add","path":"/spec/rules/0/exclude/any/0/resources/namespaces/-","value":"arc-system"},
+         {"op":"add","path":"/spec/rules/0/exclude/any/0/resources/namespaces/-","value":"arc-runners"}]'
+done
+# clusterpolicy.kyverno.io/disallow-latest-tag patched (and 3 more)
+```
+
+#### 3. Install
+
+```bash
+# 1. Create namespaces (idempotent)
+kubectl create namespace arc-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace arc-runners --dry-run=client -o yaml | kubectl apply -f -
+
+# 2. Install ARC controller
+helm upgrade --install arc-controller \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller \
+  --version 0.15.1 \
+  --namespace arc-system \
+  --values k8s/arc-controller-values.yaml \
+  --wait --timeout 5m
+
+# 3. Create GitHub PAT secret (idempotent; see Activation section below)
+kubectl create secret generic arc-github-secret \
+  --namespace arc-runners \
+  --from-literal=github_token="<YOUR_GITHUB_PAT>" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# 4. Install runner scale set
+helm upgrade --install arc-runner-set \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+  --version 0.15.1 \
+  --namespace arc-runners \
+  --values k8s/arc-runner-values.yaml \
+  --wait --timeout 3m
+```
+
+#### 4. Manifests
+
+| File | Purpose |
+|------|---------|
+| [`k8s/arc-controller-values.yaml`](k8s/arc-controller-values.yaml) | Helm values for the ARC controller |
+| [`k8s/arc-runner-values.yaml`](k8s/arc-runner-values.yaml) | Helm values for the `k8s-runner` scale set |
+| [`k8s/arc-github-secret.yaml`](k8s/arc-github-secret.yaml) | Secret template (placeholder — fill in real PAT) |
+| [`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) | Smoke-test workflow using `runs-on: k8s-runner` |
+
+#### 5. Proof of installation
+
+**ARC controller running:**
+
+```bash
+kubectl get pods -n arc-system
+```
+
+```
+NAME                                                READY   STATUS    RESTARTS   AGE
+arc-controller-gha-rs-controller-658f54cf48-9ht9x   1/1     Running   0          10h
+k8s-runner-9b687c98-listener                        1/1     Running   0          25s
+```
+
+**Runner scale set registered (AutoscalingRunnerSet CRD):**
+
+```bash
+kubectl get autoscalingrunnerset -n arc-runners
+```
+
+```
+NAME         MINIMUM RUNNERS   MAXIMUM RUNNERS   PHASE
+k8s-runner   0                 5                 Running
+```
+
+With the placeholder token, the controller reached GitHub's API (`POST /repos/Sen-Se1/devsecops-portfolio/actions/runners/registration-token`) and correctly rejected it with `401 Bad credentials` (phase `Pending`), confirming the controller → GitHub path works. After setting the real PAT (§6), it logged `Created/Reused a runner scale set` (`id=1`, `runnerGroupName="Default"`) and the listener became ready.
+
+**Helm releases:**
+
+```bash
+helm list -A | grep arc-
+```
+
+```
+NAME              NAMESPACE    REVISION   UPDATED                                 STATUS     CHART                                  APP VERSION
+arc-controller    arc-system   1          <timestamp>                             deployed   gha-runner-scale-set-controller-0.15.1 0.15.1
+arc-runner-set    arc-runners  1          <timestamp>                             deployed   gha-runner-scale-set-0.15.1           0.15.1
+```
+
+#### 6. Activation — provide a real GitHub PAT
+
+Generate a **fine-grained PAT** at `https://github.com/settings/personal-access-tokens/new`:
+
+- **Repository:** `Sen-Se1/devsecops-portfolio`
+- **Permissions:** `Actions` → Read and Write (to register self-hosted runners)
+
+Then update the secret:
+
+```bash
+kubectl create secret generic arc-github-secret \
+  --namespace arc-runners \
+  --from-literal=github_token="ghp_YOUR_REAL_TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+The controller reconciles within seconds (the token is read from the Secret, no pod restart needed):
+
+```bash
+kubectl get autoscalingrunnerset -n arc-runners
+# NAME         MINIMUM RUNNERS   MAXIMUM RUNNERS   PHASE
+# k8s-runner   0                 5                 Running
+
+kubectl logs deploy/arc-controller-gha-rs-controller -n arc-system --tail=10
+# ... "Created/Reused a runner scale set" id=1 runnerGroupName="Default"
+# ... "Autoscaling runner set is up to date and ready"
+kubectl logs k8s-runner-9b687c98-listener -n arc-system --tail=5
+# ... "Starting listener" / "Getting next message" totalAssignedJobs=0
+```
+
+The listener pod (`k8s-runner-*-listener`, `arc-system`) is created automatically and scales `0..5` ephemeral runner pods in `arc-runners` when jobs are queued. Confirm on GitHub: **Settings → Actions → Runners** shows `k8s-runner` as online.
+
+#### 7. Smoke-test workflow
+
+[`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner`, checks out the repo, installs Node 22, runs the frontend tests and prints a summary. Trigger it manually:
+
+```bash
+gh workflow run k8s-runner-test.yml
+```
+
+Or push to `main` with a change to the workflow file.

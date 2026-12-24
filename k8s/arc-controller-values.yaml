@@ -1,0 +1,37 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/actions/gha-runner-scale-set-controller
+  pullPolicy: IfNotPresent
+  tag: "0.15.1"
+
+## Manager container security context
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+## Pod security context
+podSecurityContext:
+  runAsNonRoot: true
+  fsGroup: 1000
+
+## Resources
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+## Flags
+flags:
+  logLevel: info
+  logFormat: json
+  ## Watch all namespaces (the runner scale sets live in arc-runners)
+  watchSingleNamespace: ""

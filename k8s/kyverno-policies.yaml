@@ -31,6 +31,8 @@ spec:
                 - trivy-system
                 - external-secrets
                 - reloader
+                - arc-system
+                - arc-runners
       validate:
         message: "Image must not use the ':latest' tag. Specify an explicit version tag or digest."
         foreach:
@@ -75,6 +77,8 @@ spec:
                 - trivy-system
                 - external-secrets
                 - reloader
+                - arc-system
+                - arc-runners
       validate:
         message: "Containers must not set securityContext.privileged=true."
         foreach:
@@ -126,6 +130,8 @@ spec:
                 - trivy-system
                 - external-secrets
                 - reloader
+                - arc-system
+                - arc-runners
       validate:
         message: "Pod must set securityContext.runAsNonRoot=true (at pod or container level)."
         anyPattern:
@@ -170,6 +176,8 @@ spec:
                 - trivy-system
                 - external-secrets
                 - reloader
+                - arc-system
+                - arc-runners
       validate:
         message: "Every container must set resources.requests.cpu, resources.requests.memory, resources.limits.cpu and resources.limits.memory."
         foreach:

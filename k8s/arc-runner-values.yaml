@@ -1,0 +1,63 @@
+## Repository / organisation URL
+githubConfigUrl: "https://github.com/Sen-Se1/devsecops-portfolio"
+
+## GitHub PAT secret (pre-created in arc-runners namespace)
+## Secret must contain key: github_token
+githubConfigSecret: arc-github-secret
+
+## Scale set name shown in GitHub (runs-on: k8s-runner)
+runnerScaleSetName: "k8s-runner"
+
+## Runner group
+runnerGroup: "Default"
+
+## Min / max runner replicas
+minRunners: 0
+maxRunners: 5
+
+## Runner container image
+## ghcr.io/actions/actions-runner:2.339.1 is the latest stable release
+template:
+  spec:
+    initContainers: []
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:2.339.1
+        command: ["/home/runner/run.sh"]
+        env:
+          - name: ACTIONS_RUNNER_CONTAINER_HOOKS
+            value: /home/runner/k8s/index.js
+          - name: ACTIONS_RUNNER_POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+          - name: ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER
+            value: "true"
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work
+    volumes:
+      - name: work
+        emptyDir: {}
+
+## Container mode: kubernetes (jobs run as separate pods — no Docker-in-Docker)
+containerMode:
+  type: "kubernetes"
+  kubernetesModeWorkVolumeClaim:
+    accessModes: ["ReadWriteOnce"]
+    storageClassName: "local-path"
+    resources:
+      requests:
+        storage: 5Gi
+
+## Controller service account reference (auto-discovery is unreliable during install)
+controllerServiceAccount:
+  namespace: arc-system
+  name: arc-controller-gha-rs-controller
