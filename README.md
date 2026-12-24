@@ -1763,22 +1763,24 @@ The listener pod (`k8s-runner-*-listener`, `arc-system`) is created automaticall
 
 [`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner` with `container: node:22` (required by `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true` in Kubernetes container mode), checks out the repo, runs `npm test` and prints a summary.
 
-**Option A — push to `Activite-9` (current setup, recommended):**
+**Option A — manual "Run workflow" button / `gh workflow run` (recommended):**
 
-The workflow currently exists only on `Activite-9` (the default branch `main` is left untouched) and has **no `paths:` filter**, so any push to `Activite-9` triggers a run. The quickest way is an empty commit:
-
-```bash
-git commit --allow-empty -m "ci: trigger ARC k8s-runner smoke test"
-git push origin Activite-9
-```
-
-**Option B — manual "Run workflow" button / `gh workflow run`:**
-
-GitHub only exposes `workflow_dispatch` (the **Actions → K8s Runner Smoke Test → Run workflow** button and `gh workflow run`) for workflows that exist on the **default branch `main`**. Until the workflow is merged to `main`, `gh workflow run k8s-runner-test.yml` returns `HTTP 422: Workflow does not have 'workflow_dispatch' trigger`. After merging it to `main`, you can run:
+The workflow is now present on the default branch `main`, so it can be dispatched manually at any time:
 
 ```bash
 gh workflow run k8s-runner-test.yml
 # or: Actions tab → "K8s Runner Smoke Test" → "Run workflow" → branch: main
+```
+
+*(GitHub only exposes `workflow_dispatch` for workflows on the default branch; before this file was on `main`, `gh workflow run` returned `HTTP 422: Workflow does not have 'workflow_dispatch' trigger`.)*
+
+**Option B — push to `main` or `Activite-9`:**
+
+The workflow has **no `paths:` filter**, so any push to `main` or `Activite-9` triggers a run. The quickest way is an empty commit:
+
+```bash
+git commit --allow-empty -m "ci: trigger ARC k8s-runner smoke test"
+git push origin main
 ```
 
 **Watch the run:**
@@ -1900,7 +1902,7 @@ kubectl get netpol -n arc-runners
 # arc-runners-restricted-egress   <none>         18m
 ```
 
-**Live verification:** because `minRunners: 0`, no runner pod exists until a job is queued (§267, Option A: `git commit --allow-empty -m "ci: trigger ARC k8s-runner smoke test" && git push origin Activite-9`). Catch the ephemeral runner pod while it is alive using its `actions-ephemeral-runner=True` label, then check that an internal application service is unreachable while public endpoints still work:
+**Live verification:** because `minRunners: 0`, no runner pod exists until a job is queued (§267: `gh workflow run k8s-runner-test.yml` or an empty commit pushed to `main`). Catch the ephemeral runner pod while it is alive using its `actions-ephemeral-runner=True` label, then check that an internal application service is unreachable while public endpoints still work:
 
 ```bash
 # Wait for a live runner pod (up to ~3 min while the image/PVC are prepared)
