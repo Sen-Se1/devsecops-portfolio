@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - Activite-9
     paths:
       - ".github/workflows/k8s-runner-test.yml"
 
