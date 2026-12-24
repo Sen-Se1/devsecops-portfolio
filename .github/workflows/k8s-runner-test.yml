@@ -20,6 +20,9 @@ jobs:
   smoke-test:
     name: "Smoke test on self-hosted k8s-runner"
     runs-on: k8s-runner
+    # ARC is configured with ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true
+    # (kubernetes container mode: each job runs in its own container pod).
+    container: node:22
     timeout-minutes: 10
 
     steps:
