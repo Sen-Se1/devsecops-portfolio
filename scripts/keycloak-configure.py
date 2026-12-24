@@ -9,7 +9,7 @@ Requires keycloak.portfolio.local to resolve (add to /etc/hosts):
 
 Usage:
   export KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
-  export KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
+  export KEYCLOAK_TEST_USER_PASSWORD='<test-user-password>'
   python3 scripts/keycloak-configure.py
 
 Optional:
@@ -44,7 +44,7 @@ def require_env(name):
 
 
 ADMIN_PASS = require_env("KEYCLOAK_ADMIN_PASSWORD")
-TEST_USER_PASS = require_env("KEYCLOAK_TESTUSER_PASSWORD")
+TEST_USER_PASS = require_env("KEYCLOAK_TEST_USER_PASSWORD")
 
 
 def get_token(realm="master"):
