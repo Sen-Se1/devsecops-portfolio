@@ -1097,9 +1097,11 @@ The file documents the realm, client, roles and test user as YAML for GitOps ref
 
 #### 2. Apply script ([`scripts/keycloak-configure.py`](scripts/keycloak-configure.py))
 
-The script uses Python `urllib` to: obtain an admin token, create the realm, create the OIDC client, create two realm roles, create a test user, and assign the `app-user` role.
+The script uses Python `requests` to: obtain an admin token, create the realm, create the OIDC client, create two realm roles, create a test user, fetch the client secret from Keycloak (no secret stored in the script), and assign the `app-user` role. Credentials are supplied via environment variables:
 
 ```bash
+export KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
+export KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
 python3 scripts/keycloak-configure.py
 ```
 
@@ -1139,13 +1141,15 @@ python3 scripts/keycloak-configure.py
 #### 6. Proof — flow verification
 
 ```bash
+export KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
+export KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
 python3 scripts/keycloak-configure.py
 ```
 
 ```
 Realm portfolio: HTTP=201
 Client portfolio-app: HTTP=201  client_uuid=f8ff27f2-9700-4a75-b12c-398191bf06e9
-Client secret: R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW
+Client secret: ******** (retrieved from Keycloak)
 Role app-user: HTTP=201
 Role app-admin: HTTP=201
 User testuser: HTTP=201  user_id=dea1ae0d-4aaa-494d-8374-8e9c25d80824
@@ -1287,13 +1291,15 @@ with session /admin: 404   (proxy allows the request; no /admin page exists yet)
 # Obtain a user token (app-user) and a service token (no realm roles)
 # GET https://portfolio.local/api/admin/status with each token
 # get a Keycloak access token (test user)
+KEYCLOAK_CLIENT_SECRET='<portfolio-app-client-secret>'
+KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
 TOKEN=$(curl -sk -X POST \
   'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'client_id=portfolio-app' \
-  -d 'client_secret=R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW' \
+  -d "client_secret=$KEYCLOAK_CLIENT_SECRET" \
   -d 'username=testuser' \
-  -d 'password=T3stUser@2026!' \
+  -d "password=$KEYCLOAK_TESTUSER_PASSWORD" \
   -d 'grant_type=password' \
   -d 'scope=openid profile email' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
@@ -1316,12 +1322,13 @@ curl -sk https://portfolio.local/api/admin/status \
 
 ```bash
 # Authenticate as admin-cli against the master realm
+KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
 ADMIN_TOKEN=$(curl -sk -X POST \
   'https://keycloak.portfolio.local/auth/realms/master/protocol/openid-connect/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'client_id=admin-cli' \
   -d 'username=admin' \
-  -d 'password=K3ycl04k@Admin!' \
+  -d "password=$KEYCLOAK_ADMIN_PASSWORD" \
   -d 'grant_type=password' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
 # Create roles in the portfolio realm
@@ -1342,7 +1349,7 @@ ADMIN_TOKEN=$(curl -sk -X POST \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'client_id=admin-cli' \
   -d 'username=admin' \
-  -d 'password=K3ycl04k@Admin!' \
+  -d "password=$KEYCLOAK_ADMIN_PASSWORD" \
   -d 'grant_type=password' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
 curl -sk 'https://keycloak.portfolio.local/auth/admin/realms/portfolio/roles' \
@@ -1386,9 +1393,9 @@ USER_TOKEN=$(curl -sk -X POST \
   'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'client_id=portfolio-app' \
-  -d 'client_secret=R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW' \
+  -d "client_secret=$KEYCLOAK_CLIENT_SECRET" \
   -d 'username=testuser' \
-  -d 'password=T3stUser@2026!' \
+  -d "password=$KEYCLOAK_TESTUSER_PASSWORD" \
   -d 'grant_type=password' \
   -d 'scope=openid profile email' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
@@ -1406,7 +1413,7 @@ SVC_TOKEN=$(curl -sk -X POST \
   'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'client_id=portfolio-app' \
-  -d 'client_secret=R4bYZnTQTf8zVEOhsGgrw6bCnGBSN8KW' \
+  -d "client_secret=$KEYCLOAK_CLIENT_SECRET" \
   -d 'grant_type=client_credentials' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
 curl -sk -w '\nHTTP %{http_code}\n' https://portfolio.local/api/admin/status \
