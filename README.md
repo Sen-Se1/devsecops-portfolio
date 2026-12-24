@@ -1761,13 +1761,18 @@ The listener pod (`k8s-runner-*-listener`, `arc-system`) is created automaticall
 
 #### 7. Smoke-test workflow
 
-[`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner` with `container: node:22` (required by `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true` in Kubernetes container mode), checks out the repo, runs `npm test` and prints a summary. It is triggered by a push to `main` or `Activite-9` touching the workflow file, or manually on the default branch:
+[`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner` with `container: node:22` (required by `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true` in Kubernetes container mode), checks out the repo, runs `npm test` and prints a summary.
+
+The workflow currently lives only on `Activite-9` (the default branch `main` is left untouched). GitHub only exposes `workflow_dispatch` for workflows present on the **default branch**, so `gh workflow run k8s-runner-test.yml` returns `HTTP 422: Workflow does not have 'workflow_dispatch' trigger` until the file is merged to `main`. On `Activite-9`, any push triggers a run (there is no `paths:` filter):
 
 ```bash
-gh workflow run k8s-runner-test.yml
+git commit --allow-empty -m "ci: trigger ARC k8s-runner smoke test"
+git push origin Activite-9
 ```
 
-The push trigger also verifies the full chain: `workflow_dispatch` / `push` → listener → ephemeral runner pod → per-job container pod + `local-path` work PVC.
+(After merging the workflow to `main`, `gh workflow run k8s-runner-test.yml` works as declared.)
+
+The push trigger verifies the full chain: `push` → listener → ephemeral runner pod → per-job container pod + `local-path` work PVC.
 
 **Verified end-to-end on `Activite-9`** ([run `51566525034`](https://github.com/Sen-Se1/devsecops-portfolio/actions/runs/51566525034)):
 
