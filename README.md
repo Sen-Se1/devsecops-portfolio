@@ -1099,9 +1099,10 @@ The file documents the realm, client, roles and test user as YAML for GitOps ref
 
 The script uses Python `requests` to: obtain an admin token, create the realm, create the OIDC client, create two realm roles, create a test user, fetch the client secret from Keycloak (no secret stored in the script), and assign the `app-user` role. Credentials are supplied via environment variables:
 
+The variables are listed in [`.env.example`](.env.example) (copy to the gitignored `.env`, then source it):
+
 ```bash
-export KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
-export KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
+set -a; . ./.env; set +a
 python3 scripts/keycloak-configure.py
 ```
 
@@ -1140,9 +1141,10 @@ python3 scripts/keycloak-configure.py
 
 #### 6. Proof — flow verification
 
+The variables are listed in [`.env.example`](.env.example) (copy to the gitignored `.env`, then source it):
+
 ```bash
-export KEYCLOAK_ADMIN_PASSWORD='<admin-password>'
-export KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
+set -a; . ./.env; set +a
 python3 scripts/keycloak-configure.py
 ```
 
@@ -1292,14 +1294,14 @@ with session /admin: 404   (proxy allows the request; no /admin page exists yet)
 # GET https://portfolio.local/api/admin/status with each token
 # get a Keycloak access token (test user)
 KEYCLOAK_CLIENT_SECRET='<portfolio-app-client-secret>'
-KEYCLOAK_TESTUSER_PASSWORD='<test-user-password>'
+KEYCLOAK_TEST_USER_PASSWORD='<test-user-password>'
 TOKEN=$(curl -sk -X POST \
   'https://keycloak.portfolio.local/auth/realms/portfolio/protocol/openid-connect/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'client_id=portfolio-app' \
   -d "client_secret=$KEYCLOAK_CLIENT_SECRET" \
   -d 'username=testuser' \
-  -d "password=$KEYCLOAK_TESTUSER_PASSWORD" \
+  -d "password=$KEYCLOAK_TEST_USER_PASSWORD" \
   -d 'grant_type=password' \
   -d 'scope=openid profile email' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
@@ -1395,7 +1397,7 @@ USER_TOKEN=$(curl -sk -X POST \
   -d 'client_id=portfolio-app' \
   -d "client_secret=$KEYCLOAK_CLIENT_SECRET" \
   -d 'username=testuser' \
-  -d "password=$KEYCLOAK_TESTUSER_PASSWORD" \
+  -d "password=$KEYCLOAK_TEST_USER_PASSWORD" \
   -d 'grant_type=password' \
   -d 'scope=openid profile email' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
