@@ -1,0 +1,63 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: arc-runners-deny-ingress
+  namespace: arc-runners
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: arc-runners-restricted-egress
+  namespace: arc-runners
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    # DNS resolution (CoreDNS). Select the pod directly: kube-proxy DNATs the
+    # kube-dns ClusterIP to the CoreDNS pod IP (10.42.x.x), which an ipBlock
+    # excluding 10.42.0.0/16 would otherwise reject after DNAT.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Kubernetes API (the container hook creates/deletes pods, jobs, PVCs).
+    # kube-proxy DNATs 10.43.0.1:443 to the static kube-apiserver endpoint on
+    # the node IP:6443 (see `kubectl get endpoints kubernetes -n default`).
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 192.168.122.115/32
+      ports:
+        - protocol: TCP
+          port: 6443
+    # Public internet only (checkout, registries, package managers)
+    # Exclude cluster pod (10.42.0.0/16) and service (10.43.0.0/16) CIDRs.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

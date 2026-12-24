@@ -24,6 +24,18 @@ template:
       - name: runner
         image: ghcr.io/actions/actions-runner:2.339.1
         command: ["/home/runner/run.sh"]
+        # Least privilege: no root, no privilege escalation, no Linux capabilities.
+        securityContext:
+          runAsNonRoot: true
+          # actions-runner image declares USER "runner" (non-numeric); kubelet
+          # needs an explicit numeric UID to verify runAsNonRoot.
+          runAsUser: 1001
+          runAsGroup: 123
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: ACTIONS_RUNNER_CONTAINER_HOOKS
             value: /home/runner/k8s/index.js

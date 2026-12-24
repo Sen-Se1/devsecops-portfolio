@@ -1576,7 +1576,7 @@ kubectl -n devsecops-portfolio get virtualservice,destinationrule
 | **Scope** | East-West (service-to-service inside the mesh) and North-South | Primarily orchestrates ReplicaSets and updates the router weights |
 | **Best together** | In production, **Argo Rollouts** orchestrates the rollout and dynamically updates the Istio **`VirtualService`** weights | Same — complementary rather than mutually exclusive |
 
-## LI. Advanced CI/CD Security
+## LII. Advanced CI/CD Security
 
 ### 266. Replace static cloud credentials with OIDC / Workload Identity Federation
 
@@ -1759,22 +1759,47 @@ kubectl logs k8s-runner-9b687c98-listener -n arc-system --tail=5
 
 The listener pod (`k8s-runner-*-listener`, `arc-system`) is created automatically and scales `0..5` ephemeral runner pods in `arc-runners` when jobs are queued. Confirm on GitHub: **Settings → Actions → Runners** shows `k8s-runner` as online.
 
-#### 7. Smoke-test workflow
+#### 7. How to trigger the smoke-test workflow
 
 [`.github/workflows/k8s-runner-test.yml`](.github/workflows/k8s-runner-test.yml) runs on `k8s-runner` with `container: node:22` (required by `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true` in Kubernetes container mode), checks out the repo, runs `npm test` and prints a summary.
 
-The workflow currently lives only on `Activite-9` (the default branch `main` is left untouched). GitHub only exposes `workflow_dispatch` for workflows present on the **default branch**, so `gh workflow run k8s-runner-test.yml` returns `HTTP 422: Workflow does not have 'workflow_dispatch' trigger` until the file is merged to `main`. On `Activite-9`, any push triggers a run (there is no `paths:` filter):
+**Option A — push to `Activite-9` (current setup, recommended):**
+
+The workflow currently exists only on `Activite-9` (the default branch `main` is left untouched) and has **no `paths:` filter**, so any push to `Activite-9` triggers a run. The quickest way is an empty commit:
 
 ```bash
 git commit --allow-empty -m "ci: trigger ARC k8s-runner smoke test"
 git push origin Activite-9
 ```
 
-(After merging the workflow to `main`, `gh workflow run k8s-runner-test.yml` works as declared.)
+**Option B — manual "Run workflow" button / `gh workflow run`:**
 
-The push trigger verifies the full chain: `push` → listener → ephemeral runner pod → per-job container pod + `local-path` work PVC.
+GitHub only exposes `workflow_dispatch` (the **Actions → K8s Runner Smoke Test → Run workflow** button and `gh workflow run`) for workflows that exist on the **default branch `main`**. Until the workflow is merged to `main`, `gh workflow run k8s-runner-test.yml` returns `HTTP 422: Workflow does not have 'workflow_dispatch' trigger`. After merging it to `main`, you can run:
 
-**Verified end-to-end on `Activite-9`** ([run `51566525034`](https://github.com/Sen-Se1/devsecops-portfolio/actions/runs/51566525034)):
+```bash
+gh workflow run k8s-runner-test.yml
+# or: Actions tab → "K8s Runner Smoke Test" → "Run workflow" → branch: main
+```
+
+**Watch the run:**
+
+```bash
+# GitHub side (run status, conclusion, logs)
+gh run list --workflow k8s-runner-test.yml --limit 5
+gh run watch
+
+# Kubernetes side (ephemeral runner pod, work PVC, job container pod)
+kubectl get pods,pvc -n arc-runners -w
+# pod/k8s-runner-runner-xxxxx        1/1 Running   ← ARC runner
+# pvc/k8s-runner-runner-xxxxx-work   Bound 5Gi RWO local-path
+# pod/k8s-runner-runner-xxxxx-workflow 1/1 Running ← job container
+```
+
+All three objects are deleted automatically when the job finishes.
+
+#### 8. Verified end-to-end result
+
+**On `Activite-9`** ([run `51566525034`](https://github.com/Sen-Se1/devsecops-portfolio/actions/runs/51566525034)):
 
 | Stage | Result |
 |-------|--------|
@@ -1785,3 +1810,109 @@ The push trigger verifies the full chain: `push` → listener → ephemeral runn
 | Job container pod | `k8s-runner-runner-jmpvb-workflow` `1/1 Running` (`Runner hostname: k8s-runner-runner-jmpvb-workflow`) |
 | Job conclusion | `completed success` — `Test Suites: 2 passed, 2 total`, `Tests: 4 passed, 4 total` |
 | Cleanup | Runner pod, job pod and work PVC removed automatically after the job |
+
+### 268. Apply the principle of least privilege to CI/CD runners
+
+**Objective:** restrict self-hosted GitHub Actions runners to the minimum Kubernetes identity, capabilities and network access required to execute a job — dedicated namespace, limited `ServiceAccount`, and ephemeral one-time-use runners.
+
+#### 1. Dedicated namespace
+
+ARC splits control plane and workload isolation into two namespaces:
+
+```bash
+kubectl get ns | grep arc
+# arc-system            Active   12h   ← controller + listener (GitHub API credentials)
+# arc-runners           Active   12h   ← ephemeral runner pods, job container pods, work PVCs
+```
+
+No application workload (`devsecops-portfolio`, `keycloak`, `monitoring`, …) shares a namespace with CI runner pods.
+
+#### 2. Limited ServiceAccount and namespaced RBAC
+
+The runner pod uses a dedicated `ServiceAccount`, **not** `default` and **not** a cluster-wide role. Only the ARC controller holds a `ClusterRole` (to reconcile `AutoscalingRunnerSet` CRDs); the runner `ServiceAccount` has just a namespaced `Role` bound in `arc-runners`:
+
+```bash
+kubectl get sa,role,rolebinding -n arc-runners
+# NAME                                         AGE
+# serviceaccount/default                       12h
+# serviceaccount/k8s-runner-gha-rs-kube-mode   11h
+
+# NAME                                                          CREATED AT
+# role.rbac.authorization.k8s.io/k8s-runner-9b687c98-listener   2026-12-24T09:43:50Z
+# role.rbac.authorization.k8s.io/k8s-runner-gha-rs-kube-mode    2026-12-23T23:20:04Z
+# role.rbac.authorization.k8s.io/k8s-runner-gha-rs-manager      2026-12-23T23:20:04Z
+
+# NAME                                                                 ROLE                                AGE
+# rolebinding.rbac.authorization.k8s.io/k8s-runner-9b687c98-listener   Role/k8s-runner-9b687c98-listener   94m
+# rolebinding.rbac.authorization.k8s.io/k8s-runner-gha-rs-kube-mode    Role/k8s-runner-gha-rs-kube-mode    11h
+# rolebinding.rbac.authorization.k8s.io/k8s-runner-gha-rs-manager      Role/k8s-runner-gha-rs-manager      11h
+
+kubectl get role k8s-runner-gha-rs-kube-mode -n arc-runners -o yaml | sed -n '/rules:/,$p'
+```
+
+Granted verbs are limited to what the Kubernetes container hook needs inside `arc-runners` only: `pods` (`get,list,create,delete`), `pods/exec` (`get,create`), `pods/log` (`get,list,watch`), `jobs` (`get,list,create,delete`), `secrets` (`get,list,create,delete`) and `persistentvolumeclaims` (`get,list,create,delete`, added via `kubernetesModeAdditionalRoleRules` in [`k8s/arc-runner-values.yaml`](k8s/arc-runner-values.yaml)). Confirm no cluster-wide binding exists for the runner identity:
+
+```bash
+kubectl get clusterrolebinding -o custom-columns=NAME:.metadata.name,SA:.subjects[*].name,NS:.subjects[*].namespace \
+  | grep k8s-runner-gha-rs-kube-mode
+# (no output → no ClusterRoleBinding)
+```
+
+#### 3. Non-root, capability-free runner container
+
+[`k8s/arc-runner-values.yaml`](k8s/arc-runner-values.yaml) sets a container `securityContext` on the runner pod (an explicit numeric UID is required because the `actions-runner` image declares a non-numeric `USER "runner"`):
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 123
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+```
+
+```bash
+helm upgrade arc-runner-set oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+  --version 0.15.1 --namespace arc-runners --values k8s/arc-runner-values.yaml --wait
+
+kubectl exec <runner-pod> -n arc-runners -- id
+# uid=1001(runner) gid=123(docker) groups=123(docker),27(sudo),100(users)
+```
+
+#### 4. Network isolation ([`k8s/arc-least-privilege.yaml`](k8s/arc-least-privilege.yaml))
+
+By default a pod can reach any ClusterIP in the cluster. Two `NetworkPolicy` objects with `podSelector: {}` apply to **all** pods in `arc-runners` (runner and job container pods alike):
+
+- `arc-runners-deny-ingress`: denies all inbound traffic to runner/job pods.
+- `arc-runners-restricted-egress`: allows only
+  1. CoreDNS on `53/UDP,TCP` (selected via `namespaceSelector: kube-system` + `podSelector: k8s-app=kube-dns`, because kube-proxy DNATs the `kube-dns` ClusterIP to the CoreDNS pod IP),
+  2. the Kubernetes API (`10.43.0.1:443` and its DNAT target `192.168.122.115:6443`, needed by the ARC container hook),
+  3. public `80/443` via `0.0.0.0/0` with `except: [10.42.0.0/16, 10.43.0.0/16]` — blocks all internal pod/service CIDRs while allowing GitHub, ghcr.io and npm.
+
+```bash
+kubectl apply -f k8s/arc-least-privilege.yaml
+kubectl get netpol -n arc-runners
+# NAME                            POD-SELECTOR   AGE
+# arc-runners-deny-ingress        <none>         18m
+# arc-runners-restricted-egress   <none>         18m
+```
+
+Verify that an internal application service is unreachable from the runner while public endpoints still work:
+
+```bash
+kubectl exec <runner-pod> -n arc-runners -- curl -sS --max-time 5 http://10.43.117.144:4000/api/health
+# curl: (7) Failed to connect ... → BLOCKED
+kubectl exec <runner-pod> -n arc-runners -- curl -sS -o /dev/null -w '%{http_code}\n' https://api.github.com
+# 200
+```
+
+#### 5. Ephemeral runners
+
+`minRunners: 0` / `maxRunners: 5` (§267) means no runner pod exists at rest. Each queued job provisions a **one-time-use** runner pod (`ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true`), a per-job job container pod and a `5Gi local-path` work PVC; all three are deleted when the job completes. Combined with the `arc-runners` namespace separation, credentials and filesystem state never persist between jobs. The job container pod uses the unprivileged `default` `ServiceAccount` (no `Role` or `ClusterRoleBinding`) and its image-defined UID (`node:22`); the `NetworkPolicy` `podSelector: {}` isolates it exactly like the runner pod.
+
+#### 6. Verification
+
+[Run `51572078175`](https://github.com/Sen-Se1/devsecops-portfolio/actions/runs/51572078175) on `Activite-9` after applying the RBAC, `securityContext` and `NetworkPolicy` hardening: `completed success` on `k8s-runner-runner-ns6fv` (`Test Suites: 2 passed, 2 total`, `Tests: 4 passed, 4 total`). During the follow-up run (`51572935615`), the job container pod used `serviceAccountName: default`, reached `https://api.github.com` (`200`) and was blocked from `10.43.117.144:4000/api/health`. After both jobs, `kubectl get pods,pvc -n arc-runners` was empty.
