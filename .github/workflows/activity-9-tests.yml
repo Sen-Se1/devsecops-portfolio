@@ -321,7 +321,7 @@ jobs:
       # Activity 101: Generate GitHub build provenance attestations
       - name: Generate Frontend Build Attestation
         if: github.event_name == 'push' || github.event_name == 'release'
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.images.outputs.frontend }}
           subject-digest: ${{ steps.build-frontend.outputs.digest }}
@@ -329,7 +329,7 @@ jobs:
 
       - name: Generate API Build Attestation
         if: github.event_name == 'push' || github.event_name == 'release'
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.images.outputs.api }}
           subject-digest: ${{ steps.build-api.outputs.digest }}
