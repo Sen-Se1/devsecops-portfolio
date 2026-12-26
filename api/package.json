@@ -11,7 +11,7 @@
     "test:integration": "FLOCI_ENABLED=true FLOCI_STRICT=true jest --runInBand"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
     "@aws-sdk/client-sqs": "^3.1188.0",
     "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@openfeature/server-sdk": "^1.23.0",
